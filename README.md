@@ -62,8 +62,8 @@ it); see "NVIDIA TensorRT" under [Status](#status) to set it up yourself.
 and `sudo dnf install buttereye` install and update everything. It isn't published yet.
 
 **macOS and Windows are experimental, not supported.** Fedora 44 and 45 are the
-supported systems; other Linux distributions may work from source (see Development
-setup) but are untested. Windows has had an experimental installer since 0.0.2 and
+supported systems; other Linux distributions may work from source (see Dependencies
+per platform) but are untested. Windows has had an experimental installer since 0.0.2 and
 macOS an experimental disk image since 0.0.3. Ports to both other systems are
 post-v1 work, held to the same bar as this one, and every step of each is written up
 with its measurements in [docs/PLATFORMS.md](docs/PLATFORMS.md). Windows has an
@@ -238,19 +238,57 @@ which is a record of what the port looks like and not a claim that macOS is supp
   </tr>
 </table>
 
-## Development setup (Fedora 44)
+## Dependencies per platform
 
-The GUI uses the distro PySide6 (`python3-pyside6`, Essentials modules only), so the
-virtualenv sees system site-packages:
+Fedora 44 and 45 are the supported systems; Windows and macOS are experimental. ButterEye
+itself is Python 3.14 with PySide6 6.11+ (Essentials modules only); what does the work is
+mpv (0.41+, with the VapourSynth filter), VapourSynth (`vspipe`), ffmpeg and the engine
+plugins.
+
+| | Develop and test | Build the release files | Run |
+|---|---|---|---|
+| **Linux** | Python 3.14, the distro PySide6, pytest, ruff, mypy; `mpv`, `vspipe` and `ffmpeg` for the integration tests, the `buttereye-*` RPMs for the devbox ones | RPMs: mock (and the `mock` group), `rpm-build`, `rpmdevtools`, `python3 -m build` (`packaging/build.sh`; on a non-Fedora host `packaging/build-in-container.sh` with podman). AppImage: an Ubuntu 22.04 container (`packaging/appimage/build-appimage.sh`, built on Forgejo) | RPMs: dnf pulls mpv, VapourSynth, ffmpeg and PySide6 from Fedora; `mkvtoolnix` recommended; a Vulkan GPU driver for RIFE and mvgpu. AppImage: glibc 2.35+ and the system's `libvulkan.so.1` |
+| **macOS** | Homebrew's `python@3.14`, PySide6-Essentials from pip; `mpv`, `vapoursynth`, `vapoursynth-mvtools`, `ffms2`, `ffmpeg`, `molten-vk`, `vulkan-loader` for the integration tests (`tools/macos-tests.sh`) | the dmg, by hand on an Apple silicon Mac: `packaging/macos/build-app.sh` copies Homebrew's bottles into the app, so it needs those plus `vulkan-tools`, and for the plugins Apple's command line tools, `meson`, `ninja`, `cmake`, `pkgconf`, `glslang`, `ncnn`, `libomp`, `vulkan-headers` | the dmg: Apple silicon, macOS 27.2+, nothing else |
+| **Windows** | no Windows setup: `mypy --platform win32 buttereye` checks the Windows code from any machine, and `tests/windows` runs on GitHub's Windows runner against the installed app | not built on Windows: the installer is cross-built on Linux with Fedora's MinGW-w64 (on Forgejo in a `fedora:44` container; on the dev box in a mock chroot, `packaging/windows/build-plugins.sh` then `build-installer.sh`). GitHub's Windows runner only installs and tests it | mpv (the installer brings its own Python, Qt and VapourSynth), Microsoft's Visual C++ runtime 14.50+, a Vulkan GPU driver for the GPU engines; ffmpeg and MKVToolNix for smooth copies |
+
+Debian and Ubuntu: untested from source, which needs Python 3.14 (Debian 13 has 3.13); use
+the AppImage. Building it there means running `build-appimage.sh --install-build-deps` as root
+inside `ubuntu:22.04`, which installs its own list with apt.
+
+Fedora 44 and 45 (on an Atomic desktop, inside a toolbox). The GUI uses the distro
+PySide6, so the virtualenv sees system site-packages:
 
 ```sh
+sudo dnf install python3 python3-pyside6 mpv vapoursynth-tools python3-vapoursynth ffmpeg-free mkvtoolnix
 python3 -m venv --system-site-packages .venv
 .venv/bin/pip install pytest pytest-qt pytest-asyncio ruff mypy
+# to build the RPMs
+sudo dnf install mock rpm-build rpmdevtools python3-build
+sudo usermod -aG mock "$USER"
 ```
 
-Runtime tools the core talks to: `mpv` (≥ 0.41 with the VapourSynth filter), `vspipe`
-(VapourSynth), `ffmpeg`, and the ButterEye COPR plugin packages
-(`buttereye-vs-rife-ncnn`, `buttereye-vs-mvtools`, `buttereye-rife-ncnn-models`).
+The engine plugins (`buttereye-vs-mvtools`, `buttereye-vs-rife-ncnn`,
+`buttereye-rife-ncnn-models`, `buttereye-vs-mvgpu`) are the RPMs from the releases page
+(see [Install](#install-fedora-44-and-45)) or from `packaging/build.sh`.
+
+On a Mac, with Homebrew only:
+
+```sh
+xcode-select --install                    # Apple's compiler, for the plugins
+brew install python@3.14 mpv vapoursynth vapoursynth-mvtools ffms2 ffmpeg mkvtoolnix \
+  molten-vk vulkan-loader vulkan-tools
+# to build ButterEye.app and its plugins
+brew install meson ninja cmake pkgconf glslang ncnn libomp vulkan-headers
+```
+
+On Windows, to run the experimental installer:
+
+```powershell
+winget install --exact --id shinchiro.mpv
+winget install --exact --id Microsoft.VCRedist.2015+.x64
+winget install --exact --id Gyan.FFmpeg                 # smooth copies
+winget install --exact --id MoritzBunkus.MKVToolNix     # keeps every track in smooth copies
+```
 
 ## Run the GUI
 
