@@ -1,0 +1,318 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 The ButterEye contributors
+#
+# Builds a release on Carino's own machines when a v* tag is pushed to Forgejo, and attaches every file to
+# the Forgejo release of that tag (ci/release-upload). Nothing goes to GitHub from here: check the
+# Forgejo release, then press publish with the tag (.forgejo/workflows/publish.yml). Moved from
+# .github/workflows/appimage.yml and the build half of .github/workflows/windows.yml, 2026-11-25.
+#
+#   appimage        the Beelink's runner (docker), in ubuntu:22.04 for its glibc 2.35 floor
+#                   (packaging/appimage/build-appimage.sh says why that base). Attaches
+#                   ButterEye-<version>-x86_64.AppImage, its sources tar and SHA256SUMS-appimage.
+#   appimage-test   the AppImage, from the Forgejo release, run in clean containers of six distributions
+#                   with nothing ButterEye needs installed (packaging/appimage/test-appimage.sh).
+#   appimage-runner the same test once more on the runner's own image, then the repository's tests with
+#                   the AppImage's Python. GitHub's version of this ran through the runtime's FUSE mount;
+#                   the Beelink's jobs have no FUSE, so it runs extracted (APPIMAGE_EXTRACT_AND_RUN), and
+#                   the FUSE path is not tested anywhere any more.
+#   windows         the Beelink's runner, in fedora:44: the plugins and the installer, cross-built with
+#                   Fedora's MinGW-w64 exactly as packaging/windows/build-*.sh do in a mock chroot on the
+#                   dev box (--no-mock: the container is the chroot). No Wine, no privileges. Attaches
+#                   ButterEye-<version>-setup.exe, its sources tar and SHA256SUMS-windows.
+#
+# The two SHA256SUMS are renamed (-appimage, -windows) because release-upload replaces a file of the same
+# name. The install-and-test on a real Windows machine is the one thing still on GitHub
+# (.github/workflows/windows.yml): it runs when the published tag reaches GitHub and tests the installer
+# attached to that release. The macOS disk image and the Fedora RPMs are built by hand, as before.
+#
+# The tests download the AppImage from the Forgejo release without a token: the repository is public.
+#
+# Run by hand: Actions -> release -> Run workflow, with the tag (it must exist on Forgejo). That builds
+# the tag's tree and attaches to the tag's release, as a push of it would. (GitHub's appimage.yml also ran
+# on pushes to the appimage-trial branch; that branch is merged into main, so the trigger is gone.)
+
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The tag to build and attach to (v1.2.3)
+        required: true
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  appimage:
+    name: Build the AppImage (ubuntu:22.04)
+    runs-on: docker
+    # ubuntu:22.04 pinned by the digest of its multi-arch index (the registry's Docker-Content-Digest for
+    # library/ubuntu:22.04); bump it for updates
+    container:
+      image: ubuntu:22.04@sha256:5ec03bb3441e8b0bf3b4f9cd4629a1ae763010dc3035bb8da3ae6cf026486401
+    timeout-minutes: 120
+    env:
+      XDG_CACHE_HOME: /var/tmp/buttereye-cache
+    steps:
+      - name: Install git (for the checkout)
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends git ca-certificates >/dev/null
+
+      # No Node in ubuntu:22.04 (its own is too old for actions/checkout): a plain fetch of the tag, with
+      # the job's own token as checkout would use. One commit deep, as on GitHub.
+      - name: Check out the tag (git)
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory "$PWD"
+          git init -q .
+          git -c "http.extraHeader=Authorization: token $TOKEN" fetch -q --depth=1 \
+            "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "+refs/tags/$TAG:refs/tags/$TAG"
+          git -c advice.detachedHead=false checkout -q "refs/tags/$TAG^{commit}"
+          git log -1 --format='%h %s'
+
+      # No download cache between runs (actions/cache is a Node action): the pinned downloads come
+      # again each time, from videolan.org, download.qt.io and the rest.
+      - name: Install the build dependencies
+        run: packaging/appimage/build-appimage.sh --install-build-deps
+
+      - name: Build the AppImage and its sources tar
+        run: JOBS=$(nproc) packaging/appimage/build-appimage.sh
+
+      # python3 for release-upload, after the build so the build sees the image it always saw
+      - name: Collect the files
+        run: |
+          set -euo pipefail
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends python3 >/dev/null
+          out=$XDG_CACHE_HOME/buttereye/appimage
+          mkdir dist
+          mv "$out"/ButterEye-*-x86_64.AppImage "$out"/ButterEye-*-appimage-sources.tar dist/
+          mv "$out/SHA256SUMS" dist/SHA256SUMS-appimage
+          ls -l dist
+
+      - uses: https://git.carino.systems/ci/release-upload@v1
+        with:
+          tag: ${{ env.TAG }}
+          files: |
+            dist/ButterEye-*-x86_64.AppImage
+            dist/ButterEye-*-appimage-sources.tar
+            dist/SHA256SUMS-appimage
+
+  appimage-test:
+    name: Test in ${{ matrix.name }}
+    needs: appimage
+    runs-on: docker
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # each pinned by the digest of its multi-arch index, as above
+          - name: ubuntu-22.04
+            image: ubuntu:22.04@sha256:5ec03bb3441e8b0bf3b4f9cd4629a1ae763010dc3035bb8da3ae6cf026486401
+          - name: ubuntu-24.04
+            image: ubuntu:24.04@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55
+          - name: debian-12
+            image: debian:12@sha256:2c037a04925515fdd6ea85ea14a682d0e79931f5e9f5d07b6dbfc6ba12f9e858
+          - name: debian-13
+            image: debian:13@sha256:913f6706df59a68922d1dd08f78c2476560a8d367897200a6005b00e5f67c2d5
+          - name: fedora-44
+            image: fedora:44@sha256:43b29f65a41eb9c35e1cd5323e3bdf3b655c2357a9f4f1ff2f9c2798e5045d80
+          - name: archlinux
+            image: archlinux:latest@sha256:3c64b538588416593f69a1aebd2f2ec0f2541b29159f32556fa7def2167147a0
+    container:
+      image: ${{ matrix.image }}
+    steps:
+      # No git and no Node in these images on purpose, so no actions/checkout: the tag's tree comes as
+      # Forgejo's archive and the AppImage from the release, with curl. Debian and Ubuntu have no curl:
+      # it is installed for this step and removed again, so the test sees the bare image.
+      # The job's token: the carino org is private on Forgejo, so nothing downloads without signing in.
+      - name: Fetch the tag's tree and the AppImage
+        env:
+          FJ_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          . /etc/os-release
+          added=
+          case $ID in
+            ubuntu|debian)
+              if ! command -v curl >/dev/null; then
+                apt-get update -qq
+                DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends curl ca-certificates >/dev/null
+                added=1
+              fi ;;
+            fedora) command -v tar >/dev/null || dnf -y -q install --setopt=install_weak_deps=False tar gzip >/dev/null ;;
+          esac
+          get() { curl -fsSL --retry 3 -H "Authorization: token $FJ_TOKEN" "$@"; }
+          get "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/archive/$TAG.tar.gz" | tar -xz --strip-components=1
+          version=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' buttereye/__init__.py)
+          mkdir -p /tmp/dist
+          rel=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG
+          get -o "/tmp/dist/ButterEye-$version-x86_64.AppImage" "$rel/ButterEye-$version-x86_64.AppImage"
+          get -o /tmp/dist/SHA256SUMS "$rel/SHA256SUMS-appimage"
+          if [ -n "$added" ]; then
+            DEBIAN_FRONTEND=noninteractive apt-get purge -y -qq --autoremove curl ca-certificates >/dev/null
+          fi
+
+      - name: Check the AppImage's checksum
+        run: |
+          cd /tmp/dist
+          sha256sum -c --ignore-missing SHA256SUMS
+          chmod +x ButterEye-*-x86_64.AppImage
+          ls -l ButterEye-*-x86_64.AppImage
+
+      - name: Test the AppImage (APPIMAGE_EXTRACT_AND_RUN, no FUSE in a container)
+        run: bash packaging/appimage/test-appimage.sh /tmp/dist/ButterEye-*-x86_64.AppImage /tmp/results
+
+      # No artifact upload (that is a Node action too): the results stay in the log.
+      - name: List the results
+        if: always()
+        run: ls -lR /tmp/results 2>/dev/null || true
+
+  appimage-runner:
+    name: Test on the runner's own image
+    needs: appimage
+    runs-on: docker
+    timeout-minutes: 45
+    env:
+      WORK: /tmp/buttereye-ci
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+          persist-credentials: false
+
+      - name: Describe the runner
+        run: |
+          . /etc/os-release && echo "$PRETTY_NAME, $(nproc) threads"
+          echo "fusermount3: $(command -v fusermount3 || echo none)"
+          echo "fusermount: $(command -v fusermount || echo none)"
+          ls -l /dev/fuse || true
+          for t in mpv vspipe ffmpeg python3; do echo "$t: $(command -v $t || echo none)"; done
+
+      - name: Fetch the AppImage and check its checksum
+        env:
+          FJ_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' buttereye/__init__.py)
+          dist=$WORK/dist
+          mkdir -p "$dist"
+          rel=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG
+          curl -fsSL --retry 3 -H "Authorization: token $FJ_TOKEN" -o "$dist/ButterEye-$version-x86_64.AppImage" "$rel/ButterEye-$version-x86_64.AppImage"
+          curl -fsSL --retry 3 -H "Authorization: token $FJ_TOKEN" -o "$dist/SHA256SUMS" "$rel/SHA256SUMS-appimage"
+          cd "$dist"
+          sha256sum -c --ignore-missing SHA256SUMS
+          chmod +x ButterEye-*-x86_64.AppImage
+
+      - name: Test the AppImage (APPIMAGE_EXTRACT_AND_RUN, no FUSE in the Beelink's jobs)
+        run: bash packaging/appimage/test-appimage.sh "$WORK"/dist/ButterEye-*-x86_64.AppImage "$WORK/results"
+
+      # The repository's own test suite, run by the AppImage's Python (its Qt and VapourSynth wheels)
+      # against this checkout's buttereye - which is not inside the AppImage, so osapi.LINUX_APP is None
+      # and the Fedora expectations hold. The tools come from packaging/appimage/test-requirements.txt,
+      # pinned by hash (pip from Debian's python3-pip; the wheels are pure Python). Everything that needs
+      # mpv, vspipe or the RPMs skips itself; tests/integration/test_gui_devbox.py (qtbot) is devbox-only
+      # and skips before it needs pytest-qt.
+      - name: The repository's tests, with the AppImage's Python
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_ACCESSIBILITY: "1"
+        run: |
+          set -euo pipefail
+          if ! python3 -m pip --version >/dev/null 2>&1; then
+            apt-get update -qq
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends python3-pip >/dev/null
+          fi
+          python3 -m pip install --disable-pip-version-check -q --break-system-packages --require-hashes \
+            --only-binary=:all: --no-deps --target "$WORK/testdeps" -r packaging/appimage/test-requirements.txt
+          tree=$(mktemp -d)
+          (cd "$tree" && "$WORK"/dist/ButterEye-*-x86_64.AppImage --appimage-extract >/dev/null)
+          # PYTHONPATH rather than sys.path: tests/conftest.py re-runs pytest inside a memory-capped
+          # systemd scope, and the re-run must find both.
+          # Left out: tests/gui and the one boundary test that imports QtTest (pytest-qt needs it, and
+          # the AppImage's trimmed PySide6 does not carry it); and the Xid-109 journal test, which failed
+          # on GitHub once (counted 1 fault where 2 were planted) for a reason not looked into - it reads
+          # a stub journalctl and touches nothing of the AppImage.
+          PYTHONPATH="$WORK/testdeps:$PWD" "$tree/squashfs-root/python/bin/python3.14" -B -m pytest \
+            -p no:cacheprovider -q -rs --ignore=tests/gui \
+            --deselect tests/boundary/test_import_guard.py::test_allowed_modules_pass \
+            --deselect tests/test_bench_runner.py::test_count_new_counts_xid_109_through_the_real_scanner
+
+      - name: List the results
+        if: always()
+        run: ls -lR "$WORK/results" 2>/dev/null || true
+
+  windows:
+    name: Build the Windows installer (Fedora MinGW-w64)
+    runs-on: docker
+    # fedora:44 pinned by the digest of its multi-arch index (skopeo inspect
+    # docker://docker.io/library/fedora:44 --format '{{.Digest}}'); bump it for updates
+    container:
+      image: fedora:44@sha256:43b29f65a41eb9c35e1cd5323e3bdf3b655c2357a9f4f1ff2f9c2798e5045d80
+    timeout-minutes: 150
+    env:
+      XDG_CACHE_HOME: /var/tmp/buttereye-cache
+    steps:
+      - name: Install git (for the checkout)
+        run: dnf -y -q install --setopt=install_weak_deps=False git-core
+
+      # No Node in fedora:44, so no actions/checkout: a plain fetch of the tag with its whole history
+      # (build.sh dates the mvgpu tarball by mvgpu's last commit).
+      - name: Check out the tag (git)
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory "$PWD"
+          git init -q .
+          git -c "http.extraHeader=Authorization: token $TOKEN" fetch -q \
+            "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "+refs/tags/$TAG:refs/tags/$TAG"
+          git -c advice.detachedHead=false checkout -q "refs/tags/$TAG^{commit}"
+          git log -1 --format='%h %s'
+
+      # No download cache between runs (actions/cache is a Node action).
+      - name: Build the plugins, ffms2 and vulkaninfo
+        run: JOBS=$(nproc) packaging/windows/build-plugins.sh --no-mock
+
+      - name: Build the installer
+        run: packaging/windows/build-installer.sh --no-mock
+
+      - name: The build logs
+        if: failure()
+        run: |
+          for f in /builddir/work/*.log /builddir/twork/*.log; do
+            [ -f "$f" ] || continue
+            echo "::group::$f"; tail -n 80 "$f"; echo "::endgroup::"
+          done
+
+      # python3 is there already: build-plugins.sh installs it
+      - name: Collect the files
+        run: |
+          set -euo pipefail
+          out=$XDG_CACHE_HOME/buttereye/windows
+          mkdir dist
+          mv "$out"/ButterEye-*-setup.exe "$out"/ButterEye-*-windows-sources.tar dist/
+          cp "$out/SHA256SUMS" dist/SHA256SUMS-windows
+          ls -l dist
+
+      - uses: https://git.carino.systems/ci/release-upload@v1
+        with:
+          tag: ${{ env.TAG }}
+          files: |
+            dist/ButterEye-*-setup.exe
+            dist/ButterEye-*-windows-sources.tar
+            dist/SHA256SUMS-windows

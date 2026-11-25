@@ -1,110 +1,44 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 The ButterEye contributors
 #
-# ButterEye for Windows (docs/PLATFORMS.md): build the plugins and the installer
-# in a fedora:44 container, exactly as packaging/windows/build-*.sh do in a mock
-# chroot on the dev box (--no-mock: the container is the chroot), then install,
-# check and uninstall it on a real Windows machine.
+# ButterEye for Windows (docs/PLATFORMS.md): install, check and uninstall the release's installer on a
+# real Windows machine. Only this test runs on GitHub now (2026-11-25): the installer is built on
+# Carino's own machines (.forgejo/workflows/release.yml, in a fedora:44 container on the Beelink, as
+# packaging/windows/build-*.sh do in a mock chroot on the dev box) and arrives on GitHub with the
+# release, when the tag is published from Forgejo. There is no Windows machine at home, so this stays.
 #
-# GitHub's Windows runners have no GPU and no Vulkan loader, so RIFE and mvgpu
-# skip there (tests/windows says why); MVTools, the doctor, the bundled
-# VapourSynth, ffms2, mpv and the installer itself run for real.
+# It runs when that tag reaches GitHub, waits for the installer and SHA256SUMS-windows to be attached to
+# the tag's release (publish pushes the tag first, then the release and its files), and tests them. Run
+# it by hand with a tag whose release already has them. It attaches nothing.
+#
+# GitHub's Windows runners have no GPU and no Vulkan loader, so RIFE and mvgpu skip there (tests/windows
+# says why); MVTools, the doctor, the bundled VapourSynth, ffms2, mpv and the installer itself run for
+# real.
 
 name: Windows
 
 on:
   workflow_dispatch:
+    inputs:
+      tag:
+        description: The release to test (v1.2.3); its installer must be attached already
+        required: true
   push:
-    branches: [main]
-    paths:
-      - packaging/**
-      - buttereye/**
-      - tests/windows/**
-      - mvgpu/**
-      - pyproject.toml
-      - tools/wine-tests.sh
-      - .github/workflows/windows.yml
+    tags: ["v*"]
 
 permissions:
   contents: read
 
 concurrency:
-  group: windows-${{ github.ref }}
+  group: windows-${{ inputs.tag || github.ref }}
   cancel-in-progress: true
 
 jobs:
-  build:
-    name: Build the installer (Fedora MinGW-w64)
-    runs-on: ubuntu-latest
-    # fedora:44 pinned by the digest of its multi-arch index (skopeo inspect
-    # docker://docker.io/library/fedora:44 --format '{{.Digest}}'); bump it for updates
-    container: fedora:44@sha256:43b29f65a41eb9c35e1cd5323e3bdf3b655c2357a9f4f1ff2f9c2798e5045d80
-    timeout-minutes: 150
-    env:
-      XDG_CACHE_HOME: /github/home/.cache
-    steps:
-      - name: Install git (for the checkout)
-        run: dnf -y -q install --setopt=install_weak_deps=False git-core
-
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0 # build.sh dates the mvgpu tarball by its last commit
-          persist-credentials: false
-
-      - name: Trust the checkout (owned by the runner, used as root)
-        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-
-      - name: Cache the pinned downloads
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            /github/home/.cache/buttereye/windows-dl
-            /github/home/.cache/buttereye/packaging/SOURCES/vapoursynth-mvtools-*.tar.gz
-            /github/home/.cache/buttereye/packaging/SOURCES/ncnn-*.tar.gz
-            /github/home/.cache/buttereye/packaging/SOURCES/glslang-*.tar.gz
-            /github/home/.cache/buttereye/packaging/SOURCES/buttereye-*rife-ncnn*-r*.tar.gz
-          key: windows-dl-${{ hashFiles('packaging/windows/pins.sh', 'packaging/plugins/*.spec', 'packaging/plugins/repack-rife-ncnn.sh') }}
-
-      - name: Build the plugins, ffms2 and vulkaninfo
-        run: JOBS=$(nproc) packaging/windows/build-plugins.sh --no-mock
-
-      - name: Build the installer
-        run: packaging/windows/build-installer.sh --no-mock
-
-      - name: Upload the installer
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: windows-installer
-          path: |
-            /github/home/.cache/buttereye/windows/ButterEye-*-setup.exe
-            /github/home/.cache/buttereye/windows/SHA256SUMS
-          if-no-files-found: error
-          retention-days: 14
-
-      - name: Upload the Corresponding Source
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: windows-sources
-          path: /github/home/.cache/buttereye/windows/ButterEye-*-windows-sources.tar
-          if-no-files-found: error
-          retention-days: 14
-
-      - name: Upload the build logs
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: windows-build-logs
-          path: |
-            /builddir/work/*.log
-            /builddir/twork/*.log
-          if-no-files-found: ignore
-          retention-days: 7
-
   test:
     name: Install and test on Windows
-    needs: build
     runs-on: windows-latest
-    timeout-minutes: 60
+    # an hour of waiting for the release's files at most, then the test
+    timeout-minutes: 120
     defaults:
       run:
         shell: pwsh
@@ -114,23 +48,41 @@ jobs:
       MPV_URL: https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261011/mpv-x86_64-20261011-git-accb7b2821.7z
       MPV_SHA256: afdf8a0422510f0dd375196ef406607984d3861cf033fc9e74ed7997c8db4700
       PYTHONUTF8: "1"
+      TAG: ${{ inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.tag || github.ref }}
           persist-credentials: false
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: windows-installer
-          path: ${{ runner.temp }}\dist
+      # The tag arrives before its release does, and the release before its files: wait for both
+      # (an hour at most), then fetch the installer and its checksums.
+      - name: Download the release's installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $dist = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\dist"
+          $deadline = (Get-Date).AddMinutes(60)
+          while ($true) {
+            $names = gh release view $env:TAG --repo $env:GITHUB_REPOSITORY --json assets --jq '.assets[].name' 2>$null
+            if (($names -match '^ButterEye-.*-setup\.exe$') -and ($names -contains 'SHA256SUMS-windows')) { break }
+            if ((Get-Date) -gt $deadline) { throw "the $env:TAG release has no ButterEye-*-setup.exe and SHA256SUMS-windows after an hour" }
+            "waiting for the $env:TAG release's installer..."
+            Start-Sleep -Seconds 30
+          }
+          $PSNativeCommandUseErrorActionPreference = $true
+          gh release download $env:TAG --repo $env:GITHUB_REPOSITORY --dir $dist `
+            --pattern 'ButterEye-*-setup.exe' --pattern 'SHA256SUMS-windows'
+          Get-ChildItem $dist | Format-Table Name, Length
 
       - name: Check the installer's checksum
         run: |
           $setup = Get-Item "$env:RUNNER_TEMP\dist\ButterEye-*-setup.exe"
-          $line = Select-String -Path "$env:RUNNER_TEMP\dist\SHA256SUMS" -SimpleMatch " ./$($setup.Name)"
+          $line = Select-String -Path "$env:RUNNER_TEMP\dist\SHA256SUMS-windows" -SimpleMatch " ./$($setup.Name)"
           $want = ($line.Line -split '\s+')[0]
           $got = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
-          if (-not $want -or $got -ne $want) { throw "$($setup.Name): SHA-256 $got, SHA256SUMS says '$want'" }
+          if (-not $want -or $got -ne $want) { throw "$($setup.Name): SHA-256 $got, SHA256SUMS-windows says '$want'" }
           "$($setup.Name) $([math]::Round($setup.Length / 1MB, 1)) MiB, SHA-256 $got"
           "SETUP=$($setup.FullName)" >> $env:GITHUB_ENV
 
