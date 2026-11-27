@@ -206,13 +206,18 @@ jobs:
       # No git and no Node in these images on purpose, so no actions/checkout: the tag's tree comes as
       # Forgejo's archive and the AppImage from the release, with curl. Debian and Ubuntu have no curl:
       # it is installed for this step and removed again, so the test sees the bare image.
-      # The job's token: the carino org is private on Forgejo, so nothing downloads without signing in.
+      # The carino org is private on Forgejo, so nothing downloads without signing in. The tag's tree comes
+      # with the job's own token (the API's archive); the release's files need the org secret
+      # RELEASE_READ_TOKEN, a read-only token (install-all.sh in carino/beelink makes it): Forgejo serves
+      # release files to people's tokens only, a job's own gets 404.
       # The file's name carries the plan's version (a testing build's + goes as %2B in the URL).
       - name: Fetch the tag's tree and the AppImage
         env:
           FJ_TOKEN: ${{ github.token }}
+          RELEASE_TOKEN: ${{ secrets.RELEASE_READ_TOKEN }}
         run: |
           set -euo pipefail
+          [ -n "$RELEASE_TOKEN" ] || { echo "::error::the org secret RELEASE_READ_TOKEN is missing (sudo install-all.sh on the Beelink makes it)"; exit 1; }
           . /etc/os-release
           added=
           case $ID in
@@ -225,12 +230,14 @@ jobs:
             fedora) command -v tar >/dev/null || dnf -y -q install --setopt=install_weak_deps=False tar gzip >/dev/null ;;
           esac
           # Each URL is printed first, so a 404 says which one.
-          get() { echo "GET ${*: -1}" >&2; curl -fsSL --retry 3 -H "Authorization: token $FJ_TOKEN" "$@"; }
-          get "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/archive/$TAG.tar.gz" | tar -xz --strip-components=1
+          get() { echo "GET ${*: -1}" >&2; curl -fsSL --retry 3 "$@"; }
+          get -H "Authorization: token $FJ_TOKEN" "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/archive/$TAG.tar.gz" |
+            tar -xz --strip-components=1
           mkdir -p /tmp/dist
           rel=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG
-          get -o "/tmp/dist/ButterEye-$VERSION-x86_64.AppImage" "$rel/ButterEye-${VERSION//+/%2B}-x86_64.AppImage"
-          get -o /tmp/dist/SHA256SUMS "$rel/SHA256SUMS-appimage"
+          get -H "Authorization: token $RELEASE_TOKEN" -o "/tmp/dist/ButterEye-$VERSION-x86_64.AppImage" \
+            "$rel/ButterEye-${VERSION//+/%2B}-x86_64.AppImage"
+          get -H "Authorization: token $RELEASE_TOKEN" -o /tmp/dist/SHA256SUMS "$rel/SHA256SUMS-appimage"
           if [ -n "$added" ]; then
             DEBIAN_FRONTEND=noninteractive apt-get purge -y -qq --autoremove curl ca-certificates >/dev/null
           fi
@@ -276,14 +283,15 @@ jobs:
 
       - name: Fetch the AppImage and check its checksum
         env:
-          FJ_TOKEN: ${{ github.token }}
+          RELEASE_TOKEN: ${{ secrets.RELEASE_READ_TOKEN }}   # as in appimage-test
         run: |
           set -euo pipefail
+          [ -n "$RELEASE_TOKEN" ] || { echo "::error::the org secret RELEASE_READ_TOKEN is missing (sudo install-all.sh on the Beelink makes it)"; exit 1; }
           dist=$WORK/dist
           mkdir -p "$dist"
           rel=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG
-          curl -fsSL --retry 3 -H "Authorization: token $FJ_TOKEN" -o "$dist/ButterEye-$VERSION-x86_64.AppImage" "$rel/ButterEye-${VERSION//+/%2B}-x86_64.AppImage"
-          curl -fsSL --retry 3 -H "Authorization: token $FJ_TOKEN" -o "$dist/SHA256SUMS" "$rel/SHA256SUMS-appimage"
+          curl -fsSL --retry 3 -H "Authorization: token $RELEASE_TOKEN" -o "$dist/ButterEye-$VERSION-x86_64.AppImage" "$rel/ButterEye-${VERSION//+/%2B}-x86_64.AppImage"
+          curl -fsSL --retry 3 -H "Authorization: token $RELEASE_TOKEN" -o "$dist/SHA256SUMS" "$rel/SHA256SUMS-appimage"
           cd "$dist"
           sha256sum -c --ignore-missing SHA256SUMS
           chmod +x ButterEye-*-x86_64.AppImage
