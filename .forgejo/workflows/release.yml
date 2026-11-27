@@ -224,7 +224,8 @@ jobs:
               fi ;;
             fedora) command -v tar >/dev/null || dnf -y -q install --setopt=install_weak_deps=False tar gzip >/dev/null ;;
           esac
-          get() { curl -fsSL --retry 3 -H "Authorization: token $FJ_TOKEN" "$@"; }
+          # Each URL is printed first, so a 404 says which one.
+          get() { echo "GET ${*: -1}"; curl -fsSL --retry 3 -H "Authorization: token $FJ_TOKEN" "$@"; }
           get "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/archive/$TAG.tar.gz" | tar -xz --strip-components=1
           mkdir -p /tmp/dist
           rel=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG
