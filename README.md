@@ -433,6 +433,8 @@ build yet.
 
 ## Building the RPMs
 
+Build instructions for every release file: [BUILDING.md](BUILDING.md).
+
 `packaging/` holds the specs for the application and its four plugin packages (SCOPE §9;
 details in `packaging/README.md`). One command builds the SRPMs and rebuilds each in mock
 for Fedora 44 and 45 with networking off, as the COPR will:
