@@ -4,7 +4,7 @@
 ; ButterEye's Windows installer (docs/PLATFORMS.md, phase 4). Built by
 ; build-installer.sh with Fedora's makensis (mingw32-nsis) from a staged folder:
 ;
-;   makensis -DVERSION=0.0.1 -DPAYLOAD=<stage> -DLICENSE_TXT=<COPYING, CRLF>
+;   makensis -DVERSION=0.0.1 [-DVIVERSION=0.0.1.0] -DPAYLOAD=<stage> -DLICENSE_TXT=<COPYING, CRLF>
 ;            -DMSTERMS_TXT=<MICROSOFT-TERMS.txt, CRLF>
 ;            -DICON=<buttereye.ico> -DOUTFILE=<setup.exe> [-DVCREDIST=<vc_redist.x64.exe>]
 ;
@@ -44,6 +44,11 @@ SetCompressorDictSize 64
 !ifndef VERSION
   !error "VERSION is not defined"
 !endif
+; Windows' numeric file version: VERSION.0 unless given (a testing build's VERSION, 0.0.8+testing.<date>.<run>,
+; is not four numbers; build-installer.sh makes it 0.0.8.<run>)
+!ifndef VIVERSION
+  !define VIVERSION "${VERSION}.0"
+!endif
 !define APPNAME   "ButterEye"
 !define PUBLISHER "The ButterEye contributors"
 !define HOMEPAGE  "https://github.com/MiguelCarino/ButterEye"
@@ -70,7 +75,7 @@ BrandingText "${APPNAME} ${VERSION}"
 ShowInstDetails show
 ShowUninstDetails show
 
-VIProductVersion "${VERSION}.0"
+VIProductVersion "${VIVERSION}"
 VIAddVersionKey "ProductName" "${APPNAME}"
 VIAddVersionKey "ProductVersion" "${VERSION}"
 VIAddVersionKey "FileVersion" "${VERSION}"

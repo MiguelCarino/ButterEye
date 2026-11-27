@@ -6,6 +6,26 @@
 # Forgejo release, then press publish with the tag (.forgejo/workflows/publish.yml). Moved from
 # .github/workflows/appimage.yml and the build half of .github/workflows/windows.yml, 2026-11-25.
 #
+# The same jobs make the testing builds of main: every night when main has commits since the last one, and
+# whenever it's started by hand without a tag (git/ci run ButterEye release.yml). Each is a pre-release,
+# testing-<date>.<run>, version 0.0.8+testing.20261127.12 (the newest tag's, plus build metadata); the
+# newest five are kept. The plan job decides which (ci/release-upload, mode plan) and makes the release; the
+# others check out its tag. Every job that builds also attaches SHA256SUMS-<job>.sig: its files' hashes, the
+# version and the channel (testing, release or prerelease), signed with Carino's build key (the org secret
+# CARINO_BUILD_KEY). Testing builds never reach GitHub (publish takes only v* tags), so they have no
+# install test on a real Windows machine (.github/workflows/windows.yml), and no macOS disk image or Fedora
+# RPMs (built by hand for releases).
+#
+# The version is the plan's, never read off the tag. The build jobs write it into buttereye/__init__.py in
+# their checkout only (never committed), as it is: `buttereye --version`, the GUI and the install record
+# report it, and the build scripts name the files with it. The wheel's metadata takes its PEP 440 normal
+# form, which setuptools makes: 0.0.8+testing.20261127.12 is one already (a local version, after 0.0.8 and
+# before 0.0.9), and 0.0.9-rc1 becomes 0.0.9rc1. A release tag must be buttereye/__init__.py's version
+# already, a pre-release tag that version with -something. Windows' numeric file version of the installer
+# is 0.0.8.0 for a tag and 0.0.8.<run> for a testing build (packaging/windows/build-installer.sh).
+#
+#   plan            the Beelink (docker, python): a tag, a testing build, or nothing (no new commits since
+#                   last night). Makes the release.
 #   appimage        the Beelink's runner (docker), in ubuntu:22.04 for its glibc 2.35 floor
 #                   (packaging/appimage/build-appimage.sh says why that base). Attaches
 #                   ButterEye-<version>-x86_64.AppImage, its sources tar and SHA256SUMS-appimage.
@@ -26,21 +46,26 @@
 # attached to that release. The macOS disk image and the Fedora RPMs are built by hand, as before.
 #
 # The tests download the AppImage from the Forgejo release without a token: the repository is public.
+# A testing build's file names have a + in them, sent as %2B in the URLs.
 #
 # Run by hand: Actions -> release -> Run workflow, with the tag (it must exist on Forgejo). That builds
-# the tag's tree and attaches to the tag's release, as a push of it would. (GitHub's appimage.yml also ran
-# on pushes to the appimage-trial branch; that branch is merged into main, so the trigger is gone.)
+# the tag's tree and attaches to the tag's release, as a push of it would; with no tag, a testing build of
+# main. (GitHub's appimage.yml also ran on pushes to the appimage-trial branch; that branch is merged into
+# main, so the trigger is gone.)
 
 name: release
 
 on:
   push:
     tags: ['v*']
+  schedule:
+    - cron: '0 9 * * *'   # 09:00 UTC; a testing build only when main has new commits
   workflow_dispatch:
     inputs:
       tag:
-        description: The tag to build and attach to (v1.2.3)
-        required: true
+        description: 'An existing tag to build again (v1.2.3); empty: a testing build of main'
+        required: false
+        default: ''
 
 concurrency:
   group: release-${{ inputs.tag || github.ref }}
@@ -50,12 +75,29 @@ defaults:
   run:
     shell: bash
 
-env:
-  TAG: ${{ inputs.tag || github.ref_name }}
-
 jobs:
+  plan:
+    runs-on: docker
+    timeout-minutes: 5
+    container:
+      image: python:3.12-slim-bookworm
+    outputs:
+      build: ${{ steps.plan.outputs.build }}
+      tag: ${{ steps.plan.outputs.tag }}
+      version: ${{ steps.plan.outputs.version }}
+      channel: ${{ steps.plan.outputs.channel }}
+    steps:
+      - uses: https://git.carino.systems/ci/release-upload@v1
+        id: plan
+        with:
+          mode: plan
+          tag: ${{ github.event.inputs.tag }}
+          name: ButterEye
+
   appimage:
     name: Build the AppImage (ubuntu:22.04)
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
     runs-on: docker
     # ubuntu:22.04 pinned by the digest of its multi-arch index (the registry's Docker-Content-Digest for
     # library/ubuntu:22.04); bump it for updates
@@ -63,6 +105,9 @@ jobs:
       image: ubuntu:22.04@sha256:5ec03bb3441e8b0bf3b4f9cd4629a1ae763010dc3035bb8da3ae6cf026486401
     timeout-minutes: 120
     env:
+      TAG: ${{ needs.plan.outputs.tag }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      CHANNEL: ${{ needs.plan.outputs.channel }}
       XDG_CACHE_HOME: /var/tmp/buttereye-cache
     steps:
       - name: Install git (for the checkout)
@@ -84,6 +129,21 @@ jobs:
           git -c advice.detachedHead=false checkout -q "refs/tags/$TAG^{commit}"
           git log -1 --format='%h %s'
 
+      # The plan's version into this checkout, never committed (the header says how it is used); a tag's
+      # must be buttereye/__init__.py's already. The same step as in the windows job.
+      - name: The version
+        run: |
+          set -euo pipefail
+          have=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' buttereye/__init__.py)
+          case $CHANNEL in
+            release) want=$VERSION ;;
+            prerelease) want=${VERSION%%-*} ;;
+            *) want=$have ;;
+          esac
+          [ "$have" = "$want" ] || { echo "::error::$TAG: buttereye/__init__.py says $have"; exit 1; }
+          sed -i "s/^__version__ = \".*\"\$/__version__ = \"$VERSION\"/" buttereye/__init__.py
+          grep -x "__version__ = \"$VERSION\"" buttereye/__init__.py
+
       # No download cache between runs (actions/cache is a Node action): the pinned downloads come
       # again each time, from videolan.org, download.qt.io and the rest.
       - name: Install the build dependencies
@@ -99,13 +159,16 @@ jobs:
           DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends python3 >/dev/null
           out=$XDG_CACHE_HOME/buttereye/appimage
           mkdir dist
-          mv "$out"/ButterEye-*-x86_64.AppImage "$out"/ButterEye-*-appimage-sources.tar dist/
+          mv "$out/ButterEye-$VERSION-x86_64.AppImage" "$out/ButterEye-$VERSION-appimage-sources.tar" dist/
           mv "$out/SHA256SUMS" dist/SHA256SUMS-appimage
           ls -l dist
 
       - uses: https://git.carino.systems/ci/release-upload@v1
         with:
           tag: ${{ env.TAG }}
+          version: ${{ env.VERSION }}
+          channel: ${{ env.CHANNEL }}
+          sign-key: ${{ secrets.CARINO_BUILD_KEY }}
           files: |
             dist/ButterEye-*-x86_64.AppImage
             dist/ButterEye-*-appimage-sources.tar
@@ -113,9 +176,13 @@ jobs:
 
   appimage-test:
     name: Test in ${{ matrix.name }}
-    needs: appimage
+    needs: [plan, appimage]
+    if: needs.plan.outputs.build == 'true'
     runs-on: docker
     timeout-minutes: 45
+    env:
+      TAG: ${{ needs.plan.outputs.tag }}
+      VERSION: ${{ needs.plan.outputs.version }}
     strategy:
       fail-fast: false
       matrix:
@@ -140,6 +207,7 @@ jobs:
       # Forgejo's archive and the AppImage from the release, with curl. Debian and Ubuntu have no curl:
       # it is installed for this step and removed again, so the test sees the bare image.
       # The job's token: the carino org is private on Forgejo, so nothing downloads without signing in.
+      # The file's name carries the plan's version (a testing build's + goes as %2B in the URL).
       - name: Fetch the tag's tree and the AppImage
         env:
           FJ_TOKEN: ${{ github.token }}
@@ -158,10 +226,9 @@ jobs:
           esac
           get() { curl -fsSL --retry 3 -H "Authorization: token $FJ_TOKEN" "$@"; }
           get "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/archive/$TAG.tar.gz" | tar -xz --strip-components=1
-          version=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' buttereye/__init__.py)
           mkdir -p /tmp/dist
           rel=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG
-          get -o "/tmp/dist/ButterEye-$version-x86_64.AppImage" "$rel/ButterEye-$version-x86_64.AppImage"
+          get -o "/tmp/dist/ButterEye-$VERSION-x86_64.AppImage" "$rel/ButterEye-${VERSION//+/%2B}-x86_64.AppImage"
           get -o /tmp/dist/SHA256SUMS "$rel/SHA256SUMS-appimage"
           if [ -n "$added" ]; then
             DEBIAN_FRONTEND=noninteractive apt-get purge -y -qq --autoremove curl ca-certificates >/dev/null
@@ -184,10 +251,13 @@ jobs:
 
   appimage-runner:
     name: Test on the runner's own image
-    needs: appimage
+    needs: [plan, appimage]
+    if: needs.plan.outputs.build == 'true'
     runs-on: docker
     timeout-minutes: 45
     env:
+      TAG: ${{ needs.plan.outputs.tag }}
+      VERSION: ${{ needs.plan.outputs.version }}
       WORK: /tmp/buttereye-ci
     steps:
       - uses: actions/checkout@v4
@@ -208,11 +278,10 @@ jobs:
           FJ_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          version=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' buttereye/__init__.py)
           dist=$WORK/dist
           mkdir -p "$dist"
           rel=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG
-          curl -fsSL --retry 3 -H "Authorization: token $FJ_TOKEN" -o "$dist/ButterEye-$version-x86_64.AppImage" "$rel/ButterEye-$version-x86_64.AppImage"
+          curl -fsSL --retry 3 -H "Authorization: token $FJ_TOKEN" -o "$dist/ButterEye-$VERSION-x86_64.AppImage" "$rel/ButterEye-${VERSION//+/%2B}-x86_64.AppImage"
           curl -fsSL --retry 3 -H "Authorization: token $FJ_TOKEN" -o "$dist/SHA256SUMS" "$rel/SHA256SUMS-appimage"
           cd "$dist"
           sha256sum -c --ignore-missing SHA256SUMS
@@ -258,6 +327,8 @@ jobs:
 
   windows:
     name: Build the Windows installer (Fedora MinGW-w64)
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
     runs-on: docker
     # fedora:44 pinned by the digest of its multi-arch index (skopeo inspect
     # docker://docker.io/library/fedora:44 --format '{{.Digest}}'); bump it for updates
@@ -265,6 +336,9 @@ jobs:
       image: fedora:44@sha256:43b29f65a41eb9c35e1cd5323e3bdf3b655c2357a9f4f1ff2f9c2798e5045d80
     timeout-minutes: 150
     env:
+      TAG: ${{ needs.plan.outputs.tag }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      CHANNEL: ${{ needs.plan.outputs.channel }}
       XDG_CACHE_HOME: /var/tmp/buttereye-cache
     steps:
       - name: Install git (for the checkout)
@@ -283,6 +357,20 @@ jobs:
             "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "+refs/tags/$TAG:refs/tags/$TAG"
           git -c advice.detachedHead=false checkout -q "refs/tags/$TAG^{commit}"
           git log -1 --format='%h %s'
+
+      # The same step as in the appimage job
+      - name: The version
+        run: |
+          set -euo pipefail
+          have=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' buttereye/__init__.py)
+          case $CHANNEL in
+            release) want=$VERSION ;;
+            prerelease) want=${VERSION%%-*} ;;
+            *) want=$have ;;
+          esac
+          [ "$have" = "$want" ] || { echo "::error::$TAG: buttereye/__init__.py says $have"; exit 1; }
+          sed -i "s/^__version__ = \".*\"\$/__version__ = \"$VERSION\"/" buttereye/__init__.py
+          grep -x "__version__ = \"$VERSION\"" buttereye/__init__.py
 
       # No download cache between runs (actions/cache is a Node action).
       - name: Build the plugins, ffms2 and vulkaninfo
@@ -305,13 +393,16 @@ jobs:
           set -euo pipefail
           out=$XDG_CACHE_HOME/buttereye/windows
           mkdir dist
-          mv "$out"/ButterEye-*-setup.exe "$out"/ButterEye-*-windows-sources.tar dist/
+          mv "$out/ButterEye-$VERSION-setup.exe" "$out/ButterEye-$VERSION-windows-sources.tar" dist/
           cp "$out/SHA256SUMS" dist/SHA256SUMS-windows
           ls -l dist
 
       - uses: https://git.carino.systems/ci/release-upload@v1
         with:
           tag: ${{ env.TAG }}
+          version: ${{ env.VERSION }}
+          channel: ${{ env.CHANNEL }}
+          sign-key: ${{ secrets.CARINO_BUILD_KEY }}
           files: |
             dist/ButterEye-*-setup.exe
             dist/ButterEye-*-windows-sources.tar

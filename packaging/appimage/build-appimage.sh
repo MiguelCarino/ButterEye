@@ -116,8 +116,12 @@ done
 for tool in gcc g++ nasm ninja pkg-config patchelf readelf mksquashfs git curl zstd dpkg cmake; do
     command -v "$tool" >/dev/null || { echo "$tool is missing (--install-build-deps)" >&2; exit 1; }
 done
+# 1.2.3, or what .forgejo/workflows/release.yml writes into its checkout for a pre-release (1.2.3-rc1) or a
+# testing build (1.2.3+testing.<date>.<run>): the files are named with it as it is, the wheel's metadata
+# takes its PEP 440 normal form (1.2.3rc1; the testing form is one already)
 version=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' "$repo/buttereye/__init__.py")
-[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "unexpected version '$version'" >&2; exit 1; }
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(a|b|rc|alpha|beta)[0-9]+)?(\+testing\.[0-9]+\.[0-9]+)?$ ]] \
+    || { echo "unexpected version '$version'" >&2; exit 1; }
 pymm=${PYTHON_VER%.*}
 appimage=ButterEye-$version-x86_64.AppImage
 srctar=ButterEye-$version-appimage-sources.tar
@@ -568,7 +572,9 @@ stagepy unwheel "$setuptools_whl" "$work/tools/setuptools" >/dev/null
 (cd "$work/tools" && PYTHONPATH=$work/tools/setuptools "$hostpy" -B -m pip wheel -q \
     --disable-pip-version-check --no-deps --no-build-isolation --no-index \
     -w "$work/wheel" "$app_src")
-stagepy unwheel "$work/wheel/buttereye-$version-py3-none-any.whl" "$site"
+app_whl=("$work"/wheel/buttereye-*-py3-none-any.whl)   # named with the normal form, not always $version
+[[ ${#app_whl[@]} -eq 1 && -f ${app_whl[0]} ]] || { echo "expected one ButterEye wheel: ${app_whl[*]}" >&2; exit 1; }
+stagepy unwheel "${app_whl[0]}" "$site"
 
 # the programs, FFmpeg's libraries (one file each, under its soname), the plugins
 cp "$deps/bin/mpv" "$deps/bin/ffmpeg" "$deps/bin/ffprobe" "$appdir/bin/"

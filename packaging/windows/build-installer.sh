@@ -55,8 +55,19 @@ win_mode_from_args "$@"
 win_host_install git-core curl python3 python3-pip python3-setuptools tar rpm-build
 stagepy() { python3 -I "$here/winstage.py" "$@"; }
 
+# 1.2.3, or what .forgejo/workflows/release.yml writes into its checkout for a pre-release (1.2.3-rc1) or a
+# testing build (1.2.3+testing.<date>.<run>): the files are named with it as it is, the wheel's metadata
+# takes its PEP 440 normal form (1.2.3rc1; the testing form is one already)
 version=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' "$repo/buttereye/__init__.py")
-[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "unexpected version '$version'" >&2; exit 1; }
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(a|b|rc|alpha|beta)[0-9]+)?(\+testing\.[0-9]+\.[0-9]+)?$ ]] \
+    || { echo "unexpected version '$version'" >&2; exit 1; }
+# Windows' numeric file version (VIProductVersion, four numbers up to 65535), which can't take the rest:
+# 1.2.3.0 for a release or a pre-release, 1.2.3.<run> for a testing build (after 1.2.3, before 1.2.4)
+viversion=${version%%[-+]*}.0
+if [[ $version =~ \+testing\.[0-9]+\.([0-9]+)$ ]]; then
+    ((BASH_REMATCH[1] <= 65535)) || { echo "run ${BASH_REMATCH[1]} is too big for a Windows file version" >&2; exit 1; }
+    viversion=${version%%+*}.$((10#${BASH_REMATCH[1]}))
+fi
 pyabi=$(cut -d. -f1-2 <<<"$PYTHON_VER" | tr -d .)       # 3.14.8 -> 314
 pyver=$(cut -d. -f1-2 <<<"$PYTHON_VER")                  # 3.14
 setup=ButterEye-$version-setup.exe
@@ -126,8 +137,10 @@ tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$epoch" \
     -C "$work/src" -cf "$work/app-src.tar" "buttereye-$version"  # before the build adds files
 python3 -m pip wheel -q --disable-pip-version-check --no-deps --no-build-isolation --no-index \
     -w "$work/wheel" "$app_src"
+app_whl=("$work"/wheel/buttereye-*-py3-none-any.whl)   # named with the normal form, not always $version
+[[ ${#app_whl[@]} -eq 1 && -f ${app_whl[0]} ]] || { echo "expected one ButterEye wheel: ${app_whl[*]}" >&2; exit 1; }
 python3 -I -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' \
-    "$work/wheel/buttereye-$version-py3-none-any.whl" "$stage"
+    "${app_whl[0]}" "$stage"
 
 # the native parts
 mkdir -p "$stage/vapoursynth" "$stage/share"
@@ -197,7 +210,7 @@ mkdir -p "$nsis/out"
 cp "$here/buttereye.nsi" "$repo/buttereye/gui/icons/buttereye.svg" "$nsis/"
 sed 's/$/\r/' "$repo/COPYING" >"$nsis/COPYING.txt"
 sed 's/$/\r/' "$here/MICROSOFT-TERMS.txt" >"$nsis/MICROSOFT-TERMS.txt"
-defs=(-DVERSION="$version" -DPAYLOAD=/builddir/nsis/payload -DICON=/builddir/nsis/buttereye.ico
+defs=(-DVERSION="$version" -DVIVERSION="$viversion" -DPAYLOAD=/builddir/nsis/payload -DICON=/builddir/nsis/buttereye.ico
       -DLICENSE_TXT=/builddir/nsis/COPYING.txt -DMSTERMS_TXT=/builddir/nsis/MICROSOFT-TERMS.txt
       -DOUTFILE="/builddir/nsis/out/$setup")
 if [[ -n ${VCREDIST:-} ]]; then
