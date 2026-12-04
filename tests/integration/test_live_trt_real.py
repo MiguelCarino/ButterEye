@@ -28,6 +28,7 @@ import pytest
 from buttereye.core import paths as paths_mod
 from buttereye.core.api import ButterEye
 from buttereye.core.backends import trt
+from buttereye.core.errors import ButterEyeError
 from buttereye.core.mpvctl import decide
 from buttereye.core.mpvctl import session as live
 from buttereye.core.mpvctl.health import Thresholds
@@ -47,9 +48,14 @@ from tests.integration.test_live_play import Live, _alive, _make_clip
 
 pytestmark = [pytest.mark.integration, pytest.mark.devbox, pytest.mark.gpu]
 
-#: the user's real data folder, resolved before the fixtures move HOME
-REAL_DATA = paths_mod.resolve().data_dir
-SETUP_PROBLEMS = trt.problems(paths_mod.resolve())
+#: the user's real data folder, resolved before the fixtures move HOME. Where ButterEye's
+#: folders can't be resolved at all (no XDG_RUNTIME_DIR in a CI job), there is no setup to use.
+try:
+    _REAL_PATHS = paths_mod.resolve()
+except ButterEyeError as e:
+    pytest.skip(f"ButterEye's folders can't be resolved here: {e}", allow_module_level=True)
+REAL_DATA = _REAL_PATHS.data_dir
+SETUP_PROBLEMS = trt.problems(_REAL_PATHS)
 
 
 def _config() -> Config:
