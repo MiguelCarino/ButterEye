@@ -218,7 +218,8 @@ jobs:
         run: |
           set -euo pipefail
           [ -n "$RELEASE_TOKEN" ] || { echo "::error::the org secret RELEASE_READ_TOKEN is missing (sudo install-all.sh on the Beelink makes it)"; exit 1; }
-          . /etc/os-release
+          # os-release read in a subshell: it sets VERSION, which would replace the plan's
+          ID=$(. /etc/os-release && echo "$ID")
           added=
           case $ID in
             ubuntu|debian)
@@ -275,7 +276,7 @@ jobs:
 
       - name: Describe the runner
         run: |
-          . /etc/os-release && echo "$PRETTY_NAME, $(nproc) threads"
+          (. /etc/os-release && echo "$PRETTY_NAME, $(nproc) threads")
           echo "fusermount3: $(command -v fusermount3 || echo none)"
           echo "fusermount: $(command -v fusermount || echo none)"
           ls -l /dev/fuse || true

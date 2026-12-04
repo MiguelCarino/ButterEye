@@ -18,10 +18,11 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-import numpy as np
 import pytest
 
 from tools.perf import public_bench as pb
+
+np = pytest.importorskip("numpy")
 
 # ---------------------------------------------------------------- manifest
 
