@@ -263,13 +263,6 @@ jobs:
     needs: [plan, appimage]
     if: needs.plan.outputs.build == 'true'
     runs-on: docker
-    # The `docker` label's own image (carino/beelink services/runner/config.yml), named here only to add
-    # --init: a job container's PID 1 is otherwise `tail -f /dev/null`, which reaps nothing, so a killed
-    # process group stays as zombies, still "alive" to killpg(0), and the tests that cancel one (ops_cancel,
-    # bench_runner) wait out their deadline and fail. The runner's own options still apply.
-    container:
-      image: node:22-bookworm
-      options: --init
     timeout-minutes: 45
     env:
       TAG: ${{ needs.plan.outputs.tag }}
@@ -319,9 +312,13 @@ jobs:
           QT_ACCESSIBILITY: "1"
         run: |
           set -euo pipefail
-          if ! python3 -m pip --version >/dev/null 2>&1; then
+          # tini: a job container's PID 1 is `tail -f /dev/null`, which reaps nothing, so a killed process
+          # group stays as zombies, still "alive" to killpg(0), and the tests that cancel one (ops_cancel,
+          # bench_runner) wait out their deadlines and fail. `tini -s` (a subreaper) reaps them instead.
+          # (A job's `container: options: --init` is not applied by the Beelink's runner.)
+          if ! python3 -m pip --version >/dev/null 2>&1 || ! command -v tini >/dev/null; then
             apt-get update -qq
-            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends python3-pip >/dev/null
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends python3-pip tini >/dev/null
           fi
           python3 -m pip install --disable-pip-version-check -q --break-system-packages --require-hashes \
             --only-binary=:all: --no-deps --target "$WORK/testdeps" -r packaging/appimage/test-requirements.txt
@@ -333,7 +330,7 @@ jobs:
           # the AppImage's trimmed PySide6 does not carry it); and the Xid-109 journal test, which failed
           # on GitHub once (counted 1 fault where 2 were planted) for a reason not looked into - it reads
           # a stub journalctl and touches nothing of the AppImage.
-          PYTHONPATH="$WORK/testdeps:$PWD" "$tree/squashfs-root/python/bin/python3.14" -B -m pytest \
+          PYTHONPATH="$WORK/testdeps:$PWD" tini -s -- "$tree/squashfs-root/python/bin/python3.14" -B -m pytest \
             -p no:cacheprovider -q -rs --ignore=tests/gui \
             --deselect tests/boundary/test_import_guard.py::test_allowed_modules_pass \
             --deselect tests/test_bench_runner.py::test_count_new_counts_xid_109_through_the_real_scanner
