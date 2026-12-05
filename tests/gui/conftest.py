@@ -55,7 +55,9 @@ class _SlowCallbacks(logging.Handler):
 
     #: asyncio debug logs callbacks over 0.1 s; on a loaded machine debug-mode
     #: overhead alone can cross that, so only clearly blocking callbacks fail.
-    FAIL_OVER_S = 0.3
+    #: BUTTEREYE_TEST_SLOW_CALLBACK_S raises it where the machine is known to be slower
+    #: (.forgejo/workflows/ci.yml's macos job).
+    FAIL_OVER_S = float(os.environ.get("BUTTEREYE_TEST_SLOW_CALLBACK_S", "0.3"))
 
     def emit(self, record: logging.LogRecord) -> None:
         msg = record.getMessage()

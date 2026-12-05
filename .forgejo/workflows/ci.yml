@@ -274,6 +274,11 @@ jobs:
           # import, so nothing raises a window on the Mac's screen.
           QT_QPA_PLATFORM: offscreen
           QT_ACCESSIBILITY: "1"
+          # tests/gui fails a test whose core-loop callback blocks over 0.3 s (asyncio debug). On this
+          # Mac, a person's working computer rather than an idle CI machine, a few GUI callbacks took
+          # 0.7-1.1 s in every run (2026-12-04, two runs, different tests each time) and nothing else
+          # failed; Linux keeps 0.3 s.
+          BUTTEREYE_TEST_SLOW_CALLBACK_S: "2"
         run: |
           export PATH="$VENV/bin:/usr/bin:/bin:/usr/sbin:/sbin"
           unset BUTTEREYE_TEST_BREW
