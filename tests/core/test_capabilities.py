@@ -315,6 +315,9 @@ def test_trt_is_unavailable_in_the_appimage(
     """The Linux AppImage: its doctor's TensorRT row is INFO (it is not a fault the
     user can fix there), so without its own arm this would fall through to the
     static state and report TensorRT available."""
+    # the AppImage is Linux's: on macOS osapi.HAS_VSTRT is False and its own arm answers
+    # first, so the Linux answer is asked for here
+    monkeypatch.setattr(capabilities.osapi, "HAS_VSTRT", True)
     monkeypatch.setattr(capabilities.osapi, "LINUX_APP", tmp_path)
     on = dataclasses.replace(
         sc.default_config(),
