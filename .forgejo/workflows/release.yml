@@ -263,6 +263,13 @@ jobs:
     needs: [plan, appimage]
     if: needs.plan.outputs.build == 'true'
     runs-on: docker
+    # The `docker` label's own image (carino/beelink services/runner/config.yml), named here only to add
+    # --init: a job container's PID 1 is otherwise `tail -f /dev/null`, which reaps nothing, so a killed
+    # process group stays as zombies, still "alive" to killpg(0), and the tests that cancel one (ops_cancel,
+    # bench_runner) wait out their deadline and fail. The runner's own options still apply.
+    container:
+      image: node:22-bookworm
+      options: --init
     timeout-minutes: 45
     env:
       TAG: ${{ needs.plan.outputs.tag }}

@@ -90,8 +90,12 @@ def test_a_tree_others_can_write_to_is_not_trusted(tmp_path: Path, folder: str) 
 
 def test_a_tree_owned_by_someone_else_is_not_trusted(tmp_path: Path) -> None:
     exe, mod = _plant(tmp_path)
-    # the tree is ours; seen by another (non-root) user it is somebody else's
-    assert osapi.appimage_root(str(exe), str(mod), uid=os.getuid() + 4242) is None
+    # the tree is ours; seen by another (non-root) user it is somebody else's. Run as root (a CI
+    # job's container), ours is root's, which every user trusts: so it is given to a third user.
+    if os.getuid() == 0:
+        for d in (tmp_path, tmp_path / "python"):
+            os.chown(d, 4242, 4242)
+    assert osapi.appimage_root(str(exe), str(mod), uid=os.getuid() + 4243) is None
 
 
 def test_the_children_get_the_appimage_s_programs_and_vsscript(tmp_path: Path) -> None:
@@ -150,6 +154,9 @@ def test_the_appimage_never_looks_for_vstrt(
     lib.parent.mkdir(parents=True)
     lib.write_bytes(b"")
     paths: Any = SimpleNamespace(data_dir=data)
+    # the AppImage is Linux's: on macOS osapi.HAS_VSTRT is False and its own arm answers
+    # first, so the Linux answer is asked for here
+    monkeypatch.setattr(osapi, "HAS_VSTRT", True)
     monkeypatch.setattr(osapi, "LINUX_APP", None)
     assert trt._vstrt_dirs(paths) == [lib.parent]
     monkeypatch.setattr(osapi, "LINUX_APP", tmp_path / "app")

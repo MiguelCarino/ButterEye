@@ -222,6 +222,9 @@ def test_trt_is_never_offered_in_the_appimage(
     built for the host can never load there. Offered, it made every live session
     fail and roll back to unsmoothed playback (0.0.5, an RTX 4090 with vstrt set up
     for Fedora's R72)."""
+    # the AppImage is Linux's: on macOS osapi.HAS_VSTRT is False and its own arm answers
+    # first, so the Linux answer is asked for here
+    monkeypatch.setattr(select_mod.osapi, "HAS_VSTRT", True)
     monkeypatch.setattr(select_mod.osapi, "LINUX_APP", tmp_path)
     r = report(trt=True, extra=_trt_ok())
     for c in (with_general(cfg, trt_experimental=True), cfg):
