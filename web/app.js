@@ -189,7 +189,6 @@ fetch(`https://api.github.com/repos/${REPO}/releases/latest`, { headers: { Accep
     release = { tag: data.tag_name, assets: data.assets.map((a) => ({ name: a.name, url: a.browser_download_url })) };
     const v = release.tag.replace(/^v/, '');
     document.querySelector('#version strong').textContent = v;
-    document.getElementById('foot-version').textContent = `ButterEye ${v}`;
     for (const c of chips) {
       if (c.tagName !== 'A') continue;
       if (c.dataset.platform === 'windows') {
