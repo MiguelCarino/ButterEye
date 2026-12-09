@@ -5,6 +5,7 @@
 #include "unpack.h"
 #include "down2.h"
 #include "search.h"
+#include "search_sg.h"
 #include "median.h"
 #include "subpel.h"
 #include "uni.h"

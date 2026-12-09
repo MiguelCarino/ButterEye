@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The ButterEye contributors
 // Symmetric block search centred on the in-between frame (spike M0(r)).
-// One workgroup per 8x8 block, one invocation per candidate half-vector u:
-// block p matches A(p - u) with C(p + u). The coarsest level searches +-radius
+// One workgroup per 8x8 block; its invocations take the candidate half-vectors u
+// in turn: block p matches A(p - u) with C(p + u). The coarsest level searches +-radius
 // around (0, 0); finer levels refine +-radius around the scaled vectors of the
 // parent block and its 4 neighbours.
 // Vectors are whole-pixel half-vectors u on the pyramid levels, where the
@@ -14,7 +14,14 @@
 // and a long vector that jumps over it, landing on flat background on both
 // sides, matched perfectly: the line vanished from the in-between frame.
 #version 450
-layout(local_size_x_id = 0) in;   // specialization: a power of two >= candidates
+// Built twice: search (the plain tree) and search_sg (-DSUBGROUP, the minimum
+// taken with subgroup operations, for GPUs that have them)
+#ifdef SUBGROUP
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#endif
+layout(local_size_x_id = 0) in;   // specialization: a power of two; each invocation
+                                   // takes every WG-th candidate
 layout(constant_id = 0) const uint WG = 512;
 layout(std430, binding = 0) readonly buffer PyrA { float pa[]; };
 layout(std430, binding = 1) readonly buffer PyrC { float pc[]; };
@@ -36,8 +43,33 @@ layout(std430, binding = 5) readonly buffer Gdc { float gdcv[]; };
 // KIDS = 4: one workgroup per parent block does its 2x2 child blocks (the 4x4
 // refinement), which share the parent's candidate list: a quarter of the groups
 layout(constant_id = 1) const int KIDS = 1;
-shared float best[WG * KIDS];
-shared ivec2 bestv[WG * KIDS];
+// the block size (constant 3), else p.bs: known loop bounds are unrolled (median.comp)
+layout(constant_id = 3) const int BS_SPEC = 0;
+#define BS (BS_SPEC > 0 ? BS_SPEC : p.bs)
+// SG: the minimum is taken with subgroup operations (search_sg).
+#ifdef SUBGROUP
+const bool SG = true;
+#else
+const bool SG = false;
+#endif
+// The best (score, candidate) of each invocation, reduced over the group: a tree
+// over shared memory, or (SG) per subgroup and then over the subgroups. The lowest
+// score wins and, among equal scores, the lowest candidate: the first predictor
+// that offers the vector (the parent's own first). With one invocation per
+// candidate and a tree over scores alone, the tree's shape decided among equal
+// scores; equal scores are two vectors that fit a flat patch exactly as well.
+const uint TREE = SG ? 1u : WG * uint(KIDS);
+shared float best[TREE];
+shared uint bestk[TREE];
+// per subgroup (subgroups of at least 4 invocations; the engine checks)
+const int WQ = SG ? int(WG) / 4 : 1;
+shared float wbest[WQ * KIDS];
+shared uint wk[WQ * KIDS];
+// The distinct predictors, in order: neighbouring blocks often share a vector, and
+// every one of a predictor's candidates was a whole invocation, most of them idle
+// on still or panning pictures. Candidate c is predictor c / per, offset c % per.
+shared ivec2 db[8];
+shared int nd;
 float px_a(int x, int y) { x = clamp(x, 0, p.w - 1); y = clamp(y, 0, p.h - 1); return pa[p.off + uint(y * p.w + x)]; }
 float px_c(int x, int y) { x = clamp(x, 0, p.w - 1); y = clamp(y, 0, p.h - 1); return pc[p.off + uint(y * p.w + x)]; }
 ivec2 predictor(int px, int py, int pi, int px2, int py2) {
@@ -64,43 +96,48 @@ void main() {
     // the first of the four (they share the candidates)
     int tx = KIDS == 4 ? 2 * gx : gx, ty = KIDS == 4 ? 2 * gy : gy;
     int win = 2 * p.radius + 1, per = win * win;
-    bool live = int(k) < p.npred * per;
-    ivec2 u = ivec2(0);
-    if (live) {
-        int pi = int(k) / per, r = int(k) % per;
-        ivec2 base = ivec2(0);
-        if (p.npred > 1) {
-            base = predictor(px, py, pi, tx, ty);
-            // neighbours often share a vector: search each distinct one once
-            for (int q = 0; q < pi; ++q)
-                if (predictor(px, py, q, tx, ty) == base) live = false;
+    const bool hu = p.half_units != 0;
+    if (k == 0u) {
+        // the engine has at most 7 predictors (5 parents, no motion, the pair before)
+        int n = 0;
+        for (int q = 0; q < min(p.npred, 8); ++q) {
+            ivec2 b = p.npred > 1 ? predictor(px, py, q, tx, ty) : ivec2(0);
+            bool seen = false;
+            for (int j = 0; j < n; ++j) seen = seen || db[j] == b;
+            if (!seen) db[n++] = b;
         }
-        u = base + ivec2(r % win - p.radius, r / win - p.radius);
+        nd = n;
     }
-    // A at -ua, C at +uc: u and u, or floor(m / 2) and the rest of m
-    ivec2 ua = p.half_units != 0 ? u >> 1 : u, uc = p.half_units != 0 ? u - ua : u;
-    // short vectors win ties (flat areas); |u| in pixels either way
-    float len = float(abs(u.x) + abs(u.y)) * (p.half_units != 0 ? 0.5 : 1.0);
-    for (int q = 0; q < KIDS; ++q) {
-        int bx = KIDS == 4 ? 2 * gx + (q & 1) : gx, by = KIDS == 4 ? 2 * gy + (q >> 1) : gy;
-        float s = 3.4e38;
-        if (live && bx < p.bw && by < p.bh) {
-            s = 0.0;
-            int x0 = bx * p.bs, y0 = by * p.bs;
-            float sa = 0.0, sc = 0.0, saa = 0.0, scc = 0.0;
-            for (int j = 0; j < p.bs; ++j)
-                for (int i = 0; i < p.bs; ++i) {
+    barrier();
+    int ncand = nd * per;
+    float sk[4] = float[4](3.4e38, 3.4e38, 3.4e38, 3.4e38);
+    uint kk[4] = uint[4](0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu);
+    for (int c = int(k); c < ncand; c += int(WG)) {
+        int pi = c / per, r = c % per;
+        ivec2 u = db[pi] + ivec2(r % win - p.radius, r / win - p.radius);
+        // A at -ua, C at +uc: u and u, or floor(m / 2) and the rest of m
+        ivec2 ua = hu ? u >> 1 : u, uc = hu ? u - ua : u;
+        // short vectors win ties (flat areas); |u| in pixels either way
+        float len = float(abs(u.x) + abs(u.y)) * (hu ? 0.5 : 1.0);
+        for (int q = 0; q < KIDS; ++q) {
+            int bx = KIDS == 4 ? 2 * gx + (q & 1) : gx, by = KIDS == 4 ? 2 * gy + (q >> 1) : gy;
+            if (bx >= p.bw || by >= p.bh) continue;
+            precise float s = 0.0;
+            int x0 = bx * BS, y0 = by * BS;
+            precise float sa = 0.0, sc = 0.0, saa = 0.0, scc = 0.0;
+            for (int j = 0; j < BS; ++j)
+                for (int i = 0; i < BS; ++i) {
                     float va = px_a(x0 + i - ua.x, y0 + j - ua.y), vc = px_c(x0 + i + uc.x, y0 + j + uc.y);
                     s += abs(va - vc - GDC);
                     sa += va; saa += va * va; sc += vc; scc += vc * vc;
                 }
-            float n = float(p.bs * p.bs);
+            float n = float(BS * BS);
             s += 0.002 * n / 64.0 * len;
             if (p.temporal != 0) {
                 // a small cost for leaving the earlier vector, capped: where the
                 // picture decides, it decides; where it does not, the vector stays
                 ivec2 dv = abs(u - prev[by * p.bw + bx]);
-                s += p.tpen * n * min(float(dv.x + dv.y) * (p.half_units != 0 ? 0.5 : 1.0), 2.0);
+                s += p.tpen * n * min(float(dv.x + dv.y) * (hu ? 0.5 : 1.0), 2.0);
             }
             // What a match is worth depends on what matched. Two flat patches
             // agree under any vector, so a vector that jumps over a line of text
@@ -110,27 +147,61 @@ void main() {
             // the in-between frame. Two patches with detail that agree are
             // evidence that this content is here: the match is credited with
             // the smaller of the two patches' deviation.
-            float da = sqrt(max(saa / n - (sa / n) * (sa / n), 0.0)), dc = sqrt(max(scc / n - (sc / n) * (sc / n), 0.0));
+            precise float da = sqrt(max(saa / n - (sa / n) * (sa / n), 0.0)), dc = sqrt(max(scc / n - (sc / n) * (sc / n), 0.0));
             s -= p.act * n * min(da, dc);
+            // candidates come in rising order: a later one must be strictly better
+            if (s < sk[q]) { sk[q] = s; kk[q] = uint(c); }
         }
-        best[q * int(WG) + int(k)] = s;
-        bestv[q * int(WG) + int(k)] = u;
+    }
+    uint win_k[4];
+#ifdef SUBGROUP
+    for (int q = 0; q < KIDS; ++q) {
+        float m = subgroupMin(sk[q]);
+        uint km = subgroupMin(sk[q] == m ? kk[q] : 0xffffffffu);
+        if (subgroupElect()) {
+            wbest[q * WQ + int(gl_SubgroupID)] = m;
+            wk[q * WQ + int(gl_SubgroupID)] = km;
+        }
+    }
+    barrier();
+    if (k >= uint(KIDS)) return;
+    {
+        int q = int(k);
+        float bsc = wbest[q * WQ];
+        uint bk = wk[q * WQ];
+        for (uint i = 1u; i < gl_NumSubgroups; ++i) {
+            float v = wbest[q * WQ + int(i)];
+            uint ki = wk[q * WQ + int(i)];
+            if (v < bsc || (v == bsc && ki < bk)) { bsc = v; bk = ki; }
+        }
+        win_k[0] = bk;
+    }
+#else
+    for (int q = 0; q < KIDS; ++q) {
+        best[q * int(WG) + int(k)] = sk[q];
+        bestk[q * int(WG) + int(k)] = kk[q];
     }
     barrier();
     for (uint stride = WG / 2u; stride > 0u; stride >>= 1u) {
         if (k < stride)
             for (int q = 0; q < KIDS; ++q) {
                 uint i = uint(q) * WG + k;
-                if (best[i + stride] < best[i]) {
-                    best[i] = best[i + stride];
-                    bestv[i] = bestv[i + stride];
+                float v = best[i + stride];
+                uint ki = bestk[i + stride];
+                if (v < best[i] || (v == best[i] && ki < bestk[i])) {
+                    best[i] = v;
+                    bestk[i] = ki;
                 }
             }
         barrier();
     }
-    if (k < uint(KIDS)) {
-        int q = int(k);
-        int bx = KIDS == 4 ? 2 * gx + (q & 1) : gx, by = KIDS == 4 ? 2 * gy + (q >> 1) : gy;
-        if (bx < p.bw && by < p.bh) vout[by * p.bw + bx] = bestv[q * int(WG)];
-    }
+    if (k >= uint(KIDS)) return;
+    win_k[0] = bestk[int(k) * int(WG)];
+#endif
+    int q = int(k);
+    int bx = KIDS == 4 ? 2 * gx + (q & 1) : gx, by = KIDS == 4 ? 2 * gy + (q >> 1) : gy;
+    // a block outside the picture has no candidate (and is not written)
+    if (bx >= p.bw || by >= p.bh || win_k[0] == 0xffffffffu) return;
+    int c = int(win_k[0]), r = c % per;
+    vout[by * p.bw + bx] = db[c / per] + ivec2(r % win - p.radius, r / win - p.radius);
 }

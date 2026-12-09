@@ -56,6 +56,10 @@ smooth = core.mvgpu.Interpolate(clip, fps_num=120, fps_den=1[, device=0])
 - Source positions are the source frames, untouched. A frame with `_SceneChangeNext` set
   (ButterEye's scripts mark them) is repeated instead of interpolated.
 - `MVGPU_PROFILE=1` prints the mean CPU/GPU time per upload and per render.
+- Where the GPU has subgroup arithmetic (Vulkan 1.1; every current desktop driver), the
+  block searches take their minimum with it (`search_sg`, built from `search.comp` with
+  `-DSUBGROUP`); `MVGPU_SUBGROUP=0` keeps the shared-memory tree. The same vectors either
+  way: the lowest score wins and, among equal scores, the first candidate.
 - For comparisons: `MVGPU_SELECT=0` (bilinear block vectors), `MVGPU_FINE=0` (no 4×4
   level), `MVGPU_SUBPEL=0` (no ½ px refinement), `MVGPU_MEDIAN=0` (plain component median at
   full size too), `MVGPU_OCC=lo,hi` (the mismatch ramp, default `0.12,0.36`; `9,10` turns it
@@ -88,7 +92,7 @@ The version (`meson.build`, now 0.0.1) is also what the plugin reports to Vapour
 0.0.1 as (0, 1), x.y.z as (x, 100·y + z). `plugindir` (default
 `lib64/buttereye/vapoursynth`) is where `meson install` puts `libmvgpu.so`.
 
-Errors are clean VapourSynth errors, never a hang: the GPU must allow 512-invocation compute
+Errors are clean VapourSynth errors, never a hang: the GPU must allow 256-invocation compute
 groups and a storage buffer of 16 bytes a pixel ("GPU limit: …" otherwise); a failed render
 gives its readback buffer back, and after a lost device every later frame fails at once.
 
@@ -167,6 +171,40 @@ MoltenVK reports the GPU as `INTEGRATED`, never `DISCRETE`, so "the first discre
 the first non-CPU device" picks it on the second clause (measured with an instrumented build:
 one device, `Apple M2`, `deviceType` 1, chosen by the non-CPU clause — the null guard after the
 loop never runs). A discrete card still wins where there is one.
+
+## Measured (Radeon RX 9070 XT, RADV / Mesa 26.2.8, 2026-12-09)
+
+`vspipe` to /dev/null, 24 → 48 fps, best of three; "real" is an animated music video scaled
+to the size (decode and scaling on the CPU included). Before → after the RDNA4 tuning:
+
+| out fps | 1080p | 1440p | 4K |
+|---|---|---|---|
+| panning texture | 419 → 702 | 268 → 413 | 118 → 188 |
+| real clip | 286 → 420 | 186 → 255 | 87 → 156 |
+
+GPU time per source pair at 4K (timestamps per pass, real clip): 21.0 → 10.0 ms. Where it
+went, and what changed:
+
+- The block searches ran one invocation per candidate in groups of 256 or 512; on still or
+  panning pictures most predictors are the same vector, so most invocations idled, and the
+  12 bytes a candidate of shared memory the minimum needed limited how many groups ran at
+  once. Now one wave of 64 a block takes the *distinct* candidates in turn, and the minimum
+  is taken with subgroup operations (full-size 8×8 and 4×4 searches 3.4 + 4.3 → 1.1 + 1.6 ms).
+- `uni.comp` ran 512 invocations a block although most blocks are explained after one 8×8
+  SAD; now one wave, and each invocation scores four neighbouring positions together (they
+  share 6 of 8 columns), 14 reads a row instead of 32: 5.0 → 2.1 ms.
+- The checked median looped to a push-constant block size, so nothing was unrolled and each
+  read waited for the one before; the block size is now a specialization constant: 4.0 →
+  0.75 ms. The block searches get the same.
+- `select.comp` scores each distinct vector of the 9 blocks once.
+
+Staging windows in shared memory was tried for the searches and `uni` and was slower on this
+card than its cache; it is not used. Every step was checked to give byte-identical frames
+against a reference build with the two rules that changed: equal scores now go to the first
+candidate (the reduction tree's shape decided before), and the search's score is computed
+`precise` (no fused multiply-add the driver may or may not form, which unrolling changed).
+`tools/perf/truth.py` on the drawn scenes and the 169 real moments: the same means (worst
+areas 0.207, flicker 45.31); single moments move within noise.
 
 ## Measured (Apple M2, MoltenVK 1.4.2, 2026-10-12)
 

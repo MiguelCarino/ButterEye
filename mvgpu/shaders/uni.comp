@@ -13,9 +13,12 @@
 // where the content is at the in-between time.
 // dir 0: blocks of A, found in C at +m. dir 1: blocks of C, found in A at -m.
 // m is the motion A -> C in whole pixels either way.
-// One group per 8x8 block; a block that is explained costs one small SAD.
+// One group (one wave of 64) per 8x8 block; a block that is explained costs one
+// small SAD. It was 512 invocations a block, nearly all idle on the blocks that are
+// explained, which are most of them (RDNA4, 4K: 2.0 ms on a pan, 5.0 ms on a real clip
+// for the two directions).
 #version 450
-layout(local_size_x = 512) in;
+layout(local_size_x = 64) in;
 layout(std430, binding = 0) readonly buffer PyrA { float pa[]; };
 layout(std430, binding = 1) readonly buffer PyrC { float pc[]; };
 layout(std430, binding = 2) readonly buffer Mid { vec2 mid[]; };   // half-vectors (subpel.comp)
@@ -30,18 +33,29 @@ layout(push_constant) uniform P {
 layout(constant_id = 2) const bool GDC_FROM_BUFFER = false;
 layout(std430, binding = 4) readonly buffer Gdc { float gdcv[]; };
 #define GDC (GDC_FROM_BUFFER ? gdcv[0] : p.gdc)
-shared float sbest[512];
-shared ivec2 sv[512];
+shared float sbest[64];
+shared int sn[64];
 shared float s0[64];
+// the block of the frame it is searched from, which every candidate compares
+shared float own[64];
 shared float se0;
 shared int sflag;
 float px_a(ivec2 q) { q = clamp(q, ivec2(0), ivec2(p.w - 1, p.h - 1)); return pa[p.off + uint(q.y * p.w + q.x)]; }
 float px_c(ivec2 q) { q = clamp(q, ivec2(0), ivec2(p.w - 1, p.h - 1)); return pc[p.off + uint(q.y * p.w + q.x)]; }
 float diff(ivec2 q, ivec2 m) { return abs(px_a(q - p.dir * m) - px_c(q + (1 - p.dir) * m) - GDC); }
+// the frame searched in
+float other(ivec2 q) { return p.dir == 0 ? px_c(q) : px_a(q); }
+// the block at o against the other frame at m; its own frame's pixels from own[].
+// A branch per direction, not a choice per read (a compiler may make both reads).
 float cost(ivec2 o, ivec2 m) {
     float s = 0.0;
-    for (int j = 0; j < 8; ++j)
-        for (int i = 0; i < 8; ++i) s += diff(o + ivec2(i, j), m);
+    if (p.dir == 0) {
+        for (int j = 0; j < 8; ++j)
+            for (int i = 0; i < 8; ++i) s += abs(own[j * 8 + i] - px_c(o + ivec2(i, j) + m) - GDC);
+    } else {
+        for (int j = 0; j < 8; ++j)
+            for (int i = 0; i < 8; ++i) s += abs(px_a(o + ivec2(i, j) - m) - own[j * 8 + i] - GDC);
+    }
     return s / 64.0;
 }
 void main() {
@@ -51,7 +65,11 @@ void main() {
     ivec2 c = min(o + 4, ivec2(p.w - 1, p.h - 1));
     ivec2 sb = min(c / p.sbs, ivec2(p.sbw - 1, p.sbh - 1));
     ivec2 m0 = ivec2(round(2.0 * mid[sb.y * p.sbw + sb.x]));
-    if (k < 64u) s0[k] = diff(o + ivec2(int(k) % 8, int(k) / 8), m0);
+    {
+        ivec2 q = o + ivec2(int(k) % 8, int(k) / 8);
+        s0[k] = diff(q, m0);
+        own[k] = p.dir == 0 ? px_a(q) : px_c(q);
+    }
     barrier();
     if (k == 0u) {
         float e = 0.0;
@@ -64,36 +82,69 @@ void main() {
     // every second position of the window first, then +-1 around the best
     int side = p.radius + 1, total = side * side;
     float b = 3.4e38;
-    ivec2 bv = m0;
-    if (on)
-        for (int n = int(k); n < total; n += 512) {
-            ivec2 m = 2 * ivec2(n % side, n / side) - ivec2(p.radius);
-            float e = cost(o, m) + 1e-5 * float(abs(m.x) + abs(m.y));
-            if (e < b) { b = e; bv = m; }
+    int bn = 0x7fffffff;
+    if (on) {
+        // Four neighbouring positions of a row at once (m.x, m.x + 2, + 4, + 6): their
+        // blocks share 6 of 8 columns, so a row is 14 reads instead of 32 (each read
+        // was a memory access: 4225 positions x 64 pixels a block). Each position's
+        // sum is the same sum in the same order as cost().
+        int quads = (side + 3) / 4;
+        for (int g = int(k); g < side * quads; g += 64) {
+            int cy = g / quads, cx0 = 4 * (g % quads);
+            ivec2 mb = 2 * ivec2(cx0, cy) - ivec2(p.radius);
+            vec4 s = vec4(0.0);
+            float r[14];
+            for (int j = 0; j < 8; ++j) {
+                if (p.dir == 0) {  // C at q + m: columns i + 2t
+                    for (int x = 0; x < 14; ++x) r[x] = px_c(o + ivec2(x, j) + mb);
+                    for (int i = 0; i < 8; ++i) {
+                        float w = own[j * 8 + i];
+                        s.x += abs(w - r[i] - GDC);
+                        s.y += abs(w - r[i + 2] - GDC);
+                        s.z += abs(w - r[i + 4] - GDC);
+                        s.w += abs(w - r[i + 6] - GDC);
+                    }
+                } else {  // A at q - m: columns i - 2t
+                    for (int x = 0; x < 14; ++x) r[x] = px_a(o + ivec2(x - 6, j) - mb);
+                    for (int i = 0; i < 8; ++i) {
+                        float w = own[j * 8 + i];
+                        s.x += abs(r[i + 6] - w - GDC);
+                        s.y += abs(r[i + 4] - w - GDC);
+                        s.z += abs(r[i + 2] - w - GDC);
+                        s.w += abs(r[i] - w - GDC);
+                    }
+                }
+            }
+            for (int t = 0; t < 4; ++t) {
+                if (cx0 + t >= side) break;
+                ivec2 m = mb + ivec2(2 * t, 0);
+                float e = s[t] / 64.0 + 1e-5 * float(abs(m.x) + abs(m.y));
+                // positions in rising order per invocation: a later one must be strictly better
+                if (e < b) { b = e; bn = cy * side + cx0 + t; }
+            }
         }
+    }
     sbest[k] = b;
-    sv[k] = bv;
+    sn[k] = bn;
     barrier();
-    for (uint stride = 256u; stride > 0u; stride >>= 1u) {
-        if (k < stride && sbest[k + stride] < sbest[k]) {
+    // the lowest cost and, among equal costs, the first position
+    for (uint stride = 32u; stride > 0u; stride >>= 1u) {
+        if (k < stride && (sbest[k + stride] < sbest[k] || (sbest[k + stride] == sbest[k] && sn[k + stride] < sn[k]))) {
             sbest[k] = sbest[k + stride];
-            sv[k] = sv[k + stride];
+            sn[k] = sn[k + stride];
         }
         barrier();
     }
-    ivec2 centre = sv[0];
+    // no position searched (an explained block): the vectors' own
+    ivec2 centre = sn[0] == 0x7fffffff ? m0 : 2 * ivec2(sn[0] % side, sn[0] / side) - ivec2(p.radius);
     barrier();
-    if (k < 9u) {
-        ivec2 m = centre + ivec2(int(k) % 3 - 1, int(k) / 3 - 1);
-        sbest[k] = on ? cost(o, m) : 3.4e38;
-        sv[k] = m;
-    }
+    if (k < 9u) sbest[k] = on ? cost(o, centre + ivec2(int(k) % 3 - 1, int(k) / 3 - 1)) : 3.4e38;
     barrier();
     if (k == 0u) {
         float e = sbest[0];
-        ivec2 m = sv[0];
+        ivec2 m = centre + ivec2(-1, -1);
         for (int i = 1; i < 9; ++i)
-            if (sbest[i] < e) { e = sbest[i]; m = sv[i]; }
+            if (sbest[i] < e) { e = sbest[i]; m = centre + ivec2(i % 3 - 1, i / 3 - 1); }
         // where it went has to be in the picture, and it has to be found
         // clearly: well, and far better than where the vectors said
         ivec2 d = o + (p.dir == 0 ? m : -m);

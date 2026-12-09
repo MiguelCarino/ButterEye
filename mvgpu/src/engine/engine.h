@@ -152,9 +152,22 @@ struct Tuning {
     // to the plain blend (MVGPU_FAIL="lo,hi"); per-pixel margin a block vector
     // needs over the smooth one (MVGPU_SELM)
     float fail_lo = 0.05f, fail_hi = 0.15f, sel_margin = 0.01f;
+    // the block searches take their minimum with subgroup operations (search_sg):
+    // set by the caller where subgroup_search_ok() says the device has them, never
+    // from the environment alone; MVGPU_SUBGROUP=0 keeps it off. The same vectors
+    // either way, only faster where shared memory limits how many groups run.
+    bool subgroup = false;
 
     static Tuning from_env();
 };
+
+// Whether the device can run search_sg: subgroup arithmetic in compute shaders, in
+// subgroups of at least 4 invocations (its per-subgroup results are sized for that).
+inline bool subgroup_search_ok(const VkPhysicalDeviceSubgroupProperties& s) {
+    const VkSubgroupFeatureFlags need = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_ARITHMETIC_BIT;
+    return (s.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT) && (s.supportedOperations & need) == need &&
+           s.subgroupSize >= 4;
+}
 
 class Engine {
 public:
@@ -252,7 +265,7 @@ private:
     std::array<float, SLOTS> smean{};
 
     VkDescriptorPool dpool = VK_NULL_HANDLE;
-    Pipe p_unpack, p_down2, p_search_coarse, p_search_fine, p_search_full, p_search4, p_median, p_subpel, p_uni,
+    Pipe p_unpack, p_down2, p_search_coarse, p_search_fine, p_search_full, p_search4, p_median, p_median4, p_subpel, p_uni,
         p_proj, p_select, p_render, p_pack, p_mean;
     std::array<VkDescriptorSet, SLOTS> ds_uni_f{}, ds_uni_b{}, ds_proj{};
     std::array<VkDescriptorSet, SLOTS> ds_median4{};
@@ -268,8 +281,9 @@ private:
     void destroy();
     void dispatch1d(VkCommandBuffer cmd, uint32_t groups) const;
     // gdc: the shader reads gdc (one more binding, and GDC_FROM_BUFFER when gdc_buf)
+    // bs: the block size as specialization constant 3 (search, median), 0 for none
     Pipe pipeline(const uint32_t* code, size_t bytes, int bindings, uint32_t push, uint32_t wg = 0,
-                  uint32_t kids = 1, bool gdc = false);
+                  uint32_t kids = 1, bool gdc = false, uint32_t bs = 0);
     VkDescriptorSet set(const Pipe& p, std::initializer_list<const Buffer*> bufs);
     void push(VkCommandBuffer cmd, const Pipe& p, VkDescriptorSet s, const void* pc, uint32_t size) const;
     // gdc_from_buffer: gdcv for pair a from the means

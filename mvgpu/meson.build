@@ -30,6 +30,12 @@ foreach s : ['unpack', 'down2', 'search', 'median', 'subpel', 'uni', 'proj', 'se
     command: [glslang, '-V', '--target-env', 'vulkan1.1', '--vn', s + '_spv',
               '@INPUT@', '-o', '@OUTPUT@'])
 endforeach
+# the block search again with its minimum taken by subgroup operations (search.comp)
+shader_headers += custom_target('search_sg_spv',
+  input: 'shaders' / 'search.comp',
+  output: 'search_sg.h',
+  command: [glslang, '-V', '--target-env', 'vulkan1.1', '-DSUBGROUP', '--vn', 'search_sg_spv',
+            '@INPUT@', '-o', '@OUTPUT@'])
 shaders_h = configure_file(input: 'src/shaders.h.in', output: 'shaders.h', copy: true)
 
 # the engine (src/engine): the GPU work, shared with the present layer; it calls Vulkan

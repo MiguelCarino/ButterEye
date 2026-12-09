@@ -134,7 +134,7 @@ private:
 
     int w, h, bits, bytes = 1;
     const mvgpu::VkFns fns = fill_from_loader();
-    const mvgpu::Tuning tuning = mvgpu::Tuning::from_env();
+    mvgpu::Tuning tuning = mvgpu::Tuning::from_env();  // subgroup: from the device, in init()
     std::unique_ptr<mvgpu::Memory> mem;
     std::unique_ptr<Engine> eng;
     Buffer up;
@@ -223,6 +223,14 @@ void Gpu::init(int device) {
     VkPhysicalDeviceProperties pp;
     vkGetPhysicalDeviceProperties(phys, &pp);
     name = pp.deviceName;
+    if (pp.apiVersion >= VK_API_VERSION_1_1 && !(std::getenv("MVGPU_SUBGROUP") &&
+                                                 std::string(std::getenv("MVGPU_SUBGROUP")) == "0")) {
+        VkPhysicalDeviceSubgroupProperties sg{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
+        VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+        p2.pNext = &sg;
+        vkGetPhysicalDeviceProperties2(phys, &p2);
+        tuning.subgroup = mvgpu::subgroup_search_ok(sg);
+    }
     limits = pp.limits;
     Engine::check_limits(limits, w, h);
     vkGetPhysicalDeviceMemoryProperties(phys, &memprops);

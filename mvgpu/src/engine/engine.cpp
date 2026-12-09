@@ -102,13 +102,14 @@ void Memory::free(Buffer& b) {
 }
 
 void Engine::check_limits(const VkPhysicalDeviceLimits& limits, int w, int h) {
-    // the coarse search runs 512 invocations per group; 1-D passes use 256 x rows
+    // the largest groups are 256 invocations (the coarse search, 16 x 16 passes, the
+    // 1-D passes in rows); 512 until the searches looped over their candidates
     auto need = [](bool ok, const std::string& what) {
         if (!ok) throw std::runtime_error("GPU limit: " + what);
     };
-    need(limits.maxComputeWorkGroupInvocations >= 512 && limits.maxComputeWorkGroupSize[0] >= 512 &&
+    need(limits.maxComputeWorkGroupInvocations >= 256 && limits.maxComputeWorkGroupSize[0] >= 256 &&
              limits.maxComputeWorkGroupSize[1] >= 16,
-         "compute work groups of 512 invocations are not supported");
+         "compute work groups of 256 invocations are not supported");
     // the largest storage buffer is the per-pixel vector field (16 bytes a pixel)
     VkDeviceSize field_bytes = VkDeviceSize(w) * h * 16;
     need(field_bytes <= limits.maxStorageBufferRange,
@@ -140,7 +141,7 @@ Engine::Engine(const VkFns& fns, VkDevice device, const VkPhysicalDeviceMemoryPr
 Engine::~Engine() { destroy(); }
 
 Pipe Engine::pipeline(const uint32_t* code, size_t nbytes, int bindings, uint32_t push, uint32_t wg, uint32_t kids,
-                      bool gdc) {
+                      bool gdc, uint32_t bs) {
     // a shader that reads gdc has one binding more: the gdc buffer, last
     if (gdc) ++bindings;
     Pipe p;
@@ -171,15 +172,16 @@ Pipe Engine::pipeline(const uint32_t* code, size_t nbytes, int bindings, uint32_
         sm.pCode = code;
         check(vk.CreateShaderModule(dev, &sm, nullptr, &mod), "vkCreateShaderModule");
         // constant 0 the group size and 1 the child blocks per group (search.comp);
-        // 2 GDC_FROM_BUFFER. Without either nothing is specialized, as the plugin always did.
-        const uint32_t data[3] = {wg, kids, VK_TRUE};
-        VkSpecializationMapEntry entries[3];
+        // 2 GDC_FROM_BUFFER; 3 the block size. Without any nothing is specialized.
+        const uint32_t data[4] = {wg, kids, VK_TRUE, bs};
+        VkSpecializationMapEntry entries[4];
         uint32_t n = 0;
         if (wg) {
             entries[n++] = {0, 0, sizeof(uint32_t)};
             entries[n++] = {1, 4, sizeof(uint32_t)};
         }
         if (gdc && gdc_buf) entries[n++] = {2, 8, sizeof(VkBool32)};
+        if (bs) entries[n++] = {3, 12, sizeof(uint32_t)};
         VkSpecializationInfo spec{n, entries, sizeof(data), data};
         VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
         ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
@@ -291,15 +293,21 @@ void Engine::init() {
     dp.pPoolSizes = &ps;
     check(vk.CreateDescriptorPool(dev, &dp, nullptr, &dpool), "vkCreateDescriptorPool");
 
-    // group sizes: powers of two >= the 17*17, 5*3*3 and 5*5*5 candidates
     const bool G = true;  // reads gdc
     p_unpack = pipeline(unpack_spv, sizeof(unpack_spv), 2, 20);
     p_down2 = pipeline(down2_spv, sizeof(down2_spv), 1, 24);
-    p_search_coarse = pipeline(search_spv, sizeof(search_spv), 5, 64, 512, 1, G);
-    p_search_fine = pipeline(search_spv, sizeof(search_spv), 5, 64, 64, 1, G);
-    p_search_full = pipeline(search_spv, sizeof(search_spv), 5, 64, 256, 1, G);
-    p_search4 = pipeline(search_spv, sizeof(search_spv), 5, 64, 256, 4, G);
-    p_median = pipeline(median_spv, sizeof(median_spv), 4, 44, 0, 1, G);
+    const uint32_t* sp = tune.subgroup ? search_sg_spv : search_spv;
+    const size_t sn = tune.subgroup ? sizeof(search_sg_spv) : sizeof(search_spv);
+    // Group sizes (powers of two): each invocation takes every WG-th distinct candidate
+    // (search.comp). One wave of 64 for the block searches: groups of 256, one
+    // invocation per candidate, were mostly idle (RDNA4, 4K real clip: the two full-size
+    // searches 3.4 + 4.3 ms then, 1.1 + 1.6 ms now); the coarse level's 17 x 17 candidates in 256.
+    p_search_coarse = pipeline(sp, sn, 5, 64, 256, 1, G, BLOCK);
+    p_search_fine = pipeline(sp, sn, 5, 64, 64, 1, G, BLOCK);
+    p_search_full = pipeline(sp, sn, 5, 64, 64, 1, G, BLOCK);
+    p_search4 = pipeline(sp, sn, 5, 64, 64, 4, G, 4);
+    p_median = pipeline(median_spv, sizeof(median_spv), 4, 44, 0, 1, G, BLOCK);
+    p_median4 = pipeline(median_spv, sizeof(median_spv), 4, 44, 0, 1, G, 4);
     p_subpel = pipeline(subpel_spv, sizeof(subpel_spv), 4, 32, 0, 1, G);
     p_uni = pipeline(uni_spv, sizeof(uni_spv), 4, 56, 0, 1, G);
     p_proj = pipeline(proj_spv, sizeof(proj_spv), 7, 52, 0, 1, G);
@@ -330,7 +338,7 @@ void Engine::init() {
     for (int s = 0; s < SLOTS; ++s) {
         const int c = (s + 1) % SLOTS;
         for (int l = 0; l < LEVELS; ++l) ds_median[s][l] = set(p_median, {&pyr[s], &pyr[c], &vraw[l], &vec[l]});
-        ds_median4[s] = set(p_median, {&pyr[s], &pyr[c], &vraw4, &vec4});
+        ds_median4[s] = set(p_median4, {&pyr[s], &pyr[c], &vraw4, &vec4});
     }
     ds_pack = set(p_pack, {&out, &raw_out});
 }
@@ -338,7 +346,7 @@ void Engine::init() {
 void Engine::destroy() {
     // safe on a partly built engine: every handle is checked. The caller has made
     // sure the device is idle (or at least done with the engine's work).
-    for (Pipe* p : {&p_unpack, &p_down2, &p_search_coarse, &p_search_fine, &p_search_full, &p_search4, &p_median,
+    for (Pipe* p : {&p_unpack, &p_down2, &p_search_coarse, &p_search_fine, &p_search_full, &p_search4, &p_median, &p_median4,
                     &p_subpel, &p_uni, &p_proj, &p_select, &p_render, &p_pack, &p_mean}) {
         if (p->pipe) vk.DestroyPipeline(dev, p->pipe, nullptr);
         if (p->layout) vk.DestroyPipelineLayout(dev, p->layout, nullptr);
@@ -484,7 +492,7 @@ void Engine::record_vectors(VkCommandBuffer cmd, int a, bool follows) {
         barrier(cmd);
         struct { uint32_t off; int32_t w, h, bw, bh, bs, half_units, mode; float rel, abs, gdc; } mc{
             loff[0], w, h, bw4, bh4, 4, 1, tune.checked_median ? 1 : 0, tune.med_rel, tune.med_abs, gdc};
-        push(cmd, p_median, ds_median4[a], &mc, sizeof(mc));
+        push(cmd, p_median4, ds_median4[a], &mc, sizeof(mc));
         vk.CmdDispatch(cmd, (bw4 + 15) / 16, (bh4 + 15) / 16, 1);
         barrier(cmd);
     }

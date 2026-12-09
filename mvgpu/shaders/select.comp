@@ -43,6 +43,15 @@ float bilf(int which, vec2 q) {
 }
 float bil(bool from_a, vec2 q) { return bilf(from_a ? 0 : 1, q); }
 const ivec2 cross5[5] = ivec2[5](ivec2(0, 0), ivec2(-2, 0), ivec2(2, 0), ivec2(0, -2), ivec2(0, 2));
+// the sum of |A - C| over the cross around `here` under the half-vector v
+float cross_sum(vec2 here, vec2 v) {
+    float e = 0.0;
+    for (int k = 0; k < 5; ++k) {
+        vec2 q = here + vec2(cross5[k]);
+        e += abs(bil(true, q - 2.0 * p.t * v) - bil(false, q + 2.0 * (1.0 - p.t) * v) - GDC);
+    }
+    return e;
+}
 // mean |A - C| over the cross around `here` under the half-vector v
 float pair_err(vec2 here, vec2 v) {
     float e = 0.0;
@@ -75,30 +84,34 @@ void main() {
     }
     float best = 3.4e38, best_err = 0.0;
     vec2 bestv = vec2(0.0);
-    for (int j = -1; j <= 1; ++j)
-        for (int i = -1; i <= 1; ++i) {
-            ivec2 b = clamp(b0 + ivec2(i, j), ivec2(0), ivec2(p.bw - 1, p.bh - 1));
-            vec2 v = vec2(vec[b.y * p.bw + b.x]);
-            float e = 0.0;
-            for (int k = 0; k < 5; ++k) {
-                vec2 q = here + vec2(cross5[k]);
-                e += abs(bil(true, q - 2.0 * p.t * v) - bil(false, q + 2.0 * (1.0 - p.t) * v) - GDC);
-            }
-            // prefer the pixel's own block and its nearest neighbours
-            vec2 d = (vec2(b) * float(p.bs) + 0.5 * float(p.bs - 1) - here) / 8.0;
-            float err = e / 5.0;  // mean |A - C| over the cross under this vector
-            e += p.lambda * dot(d, d);
-            if (e < best) { best = e; bestv = v; best_err = err; }
-        }
+    // Neighbouring blocks mostly share a vector (inside an object, on a pan): each
+    // distinct vector's sum over the cross is made once (16 bilinear reads) and
+    // reused, the same value; only the distance penalty differs per block.
+    vec2 vs[9];
+    float es[9];
+    for (int n = 0; n < 9; ++n) {
+        ivec2 b = clamp(b0 + ivec2(n % 3 - 1, n / 3 - 1), ivec2(0), ivec2(p.bw - 1, p.bh - 1));
+        vec2 v = vec2(vec[b.y * p.bw + b.x]);
+        vs[n] = v;
+        float e = -1.0;
+        for (int m = 0; m < n; ++m)
+            if (e < 0.0 && vs[m] == v) e = es[m];
+        if (e < 0.0) e = cross_sum(here, v);
+        es[n] = e;
+        // prefer the pixel's own block and its nearest neighbours
+        vec2 d = (vec2(b) * float(p.bs) + 0.5 * float(p.bs - 1) - here) / 8.0;
+        float err = e / 5.0;  // mean |A - C| over the cross under this vector
+        e += p.lambda * dot(d, d);
+        if (e < best) { best = e; bestv = v; best_err = err; }
+    }
     // on film grain the 9 block vectors' errors differ by noise alone, and a
     // per-pixel choice among them follows the grain: a speckled, over-sharp
     // in-between frame that pulses against the real ones. A block vector wins
     // only where it beats the smooth one by margin a pixel (edges, small objects).
-    float se = 0.0;
-    for (int k = 0; k < 5; ++k) {
-        vec2 q = here + vec2(cross5[k]);
-        se += abs(bil(true, q - 2.0 * p.t * smoothv) - bil(false, q + 2.0 * (1.0 - p.t) * smoothv) - GDC);
-    }
+    float se = -1.0;
+    for (int m = 0; m < 9; ++m)
+        if (se < 0.0 && vs[m] == smoothv) se = es[m];
+    if (se < 0.0) se = cross_sum(here, smoothv);
     if (!(best + 5.0 * p.margin < se)) { bestv = smoothv; best_err = se / 5.0; }
     // The edge of an object proj.comp found. Its blocks that are part object,
     // part background were not found, and at their pixels "the background, still"

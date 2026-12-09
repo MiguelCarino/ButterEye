@@ -20,6 +20,11 @@ layout(push_constant) uniform P { uint off; int w, h, bw, bh, bs, half_units, mo
 layout(constant_id = 2) const bool GDC_FROM_BUFFER = false;
 layout(std430, binding = 4) readonly buffer Gdc { float gdcv[]; };
 #define GDC (GDC_FROM_BUFFER ? gdcv[0] : p.gdc)
+// The block size as a specialization constant (3) where the engine gives one, else
+// p.bs: a loop bound the driver knows is unrolled, and the window's reads are issued
+// together instead of one after another (RDNA4, 4K: the full-size check 2.5 ms -> 0.4 ms, the 4x4 one 1.2 -> 0.3).
+layout(constant_id = 3) const int BS_SPEC = 0;
+#define BS (BS_SPEC > 0 ? BS_SPEC : p.bs)
 float px_a(int x, int y) { x = clamp(x, 0, p.w - 1); y = clamp(y, 0, p.h - 1); return pa[p.off + uint(y * p.w + x)]; }
 float px_c(int x, int y) { x = clamp(x, 0, p.w - 1); y = clamp(y, 0, p.h - 1); return pc[p.off + uint(y * p.w + x)]; }
 // SAD over the block and half a block around it: a 4x4 block's own vector is
@@ -27,8 +32,8 @@ float px_c(int x, int y) { x = clamp(x, 0, p.w - 1); y = clamp(y, 0, p.h - 1); r
 // vector that is really as good shows it (an edge is still in the window)
 float sad(int bx, int by, ivec2 u) {
     float s = 0.0;
-    int g = p.bs / 2, n = p.bs + 2 * g;
-    int x0 = bx * p.bs - g, y0 = by * p.bs - g;
+    int g = BS / 2, n = BS + 2 * g;
+    int x0 = bx * BS - g, y0 = by * BS - g;
     ivec2 ua = p.half_units != 0 ? u >> 1 : u, uc = p.half_units != 0 ? u - ua : u;  // as search.comp
     for (int j = 0; j < n; ++j)
         for (int i = 0; i < n; ++i)
@@ -65,7 +70,7 @@ void main() {
     ivec2 own = v[4], med = v[best];
     if (med != own) {
         float so = sad(x, y, own), sm = sad(x, y, med);
-        if (sm <= so * (1.0 + p.rel) + p.abs_tol * float(4 * p.bs * p.bs)) own = med;  // per window pixel
+        if (sm <= so * (1.0 + p.rel) + p.abs_tol * float(4 * BS * BS)) own = med;  // per window pixel
     }
     dst[y * p.bw + x] = own;
 }
