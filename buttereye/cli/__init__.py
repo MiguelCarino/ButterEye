@@ -158,6 +158,18 @@ class Out:
 # ---------------------------------------------------------------------------
 
 
+async def know_the_gpu(core: ButterEye) -> None:
+    """Run the checks once when this process has no doctor report yet.
+
+    Which GPU a speed test was measured on, which speed tests live play and
+    renders may trust, and whether TensorRT has an NVIDIA GPU at all all come
+    from the report, and a CLI process starts without one. Without it
+    ``buttereye bench`` saved its result with no GPU (so nothing used it
+    afterwards) and tried TensorRT on an AMD card that only had leftover files."""
+    if await core.last_report() is None:
+        await core.doctor().result()
+
+
 async def need(core: ButterEye, feature: Feature) -> None:
     """Raise BE-9001 / the capability's own code when ``feature`` isn't available."""
     caps = await core.capabilities()
@@ -260,6 +272,7 @@ async def cmd_setup(core: ButterEye, ns: argparse.Namespace, out: Out) -> int:
 
 async def cmd_play(core: ButterEye, ns: argparse.Namespace, out: Out) -> int:
     await need(core, Feature.LIVE)
+    await know_the_gpu(core)
     file = Path(ns.file).expanduser().absolute()  # mpv runs elsewhere
     events = core.subscribe()
     sid = await core.play(file, profile_id=ns.profile, gpu_frames=ns.gpu_frames).result()
@@ -297,6 +310,7 @@ async def cmd_play(core: ButterEye, ns: argparse.Namespace, out: Out) -> int:
 
 async def cmd_render(core: ButterEye, ns: argparse.Namespace, out: Out) -> int:
     await need(core, Feature.RENDER)
+    await know_the_gpu(core)
     # absolute: vspipe and ffmpeg do not run in this directory, and a relative
     # source failed every render with "Can't open" (BE-4005)
     src = Path(ns.source).expanduser().absolute()
@@ -385,6 +399,7 @@ async def cmd_bench(core: ButterEye, ns: argparse.Namespace, out: Out) -> int:
         out.document("bench", {"applied": ns.apply, "revision": rev}, ok=True)
         return EXIT_OK
     req = BenchRequest(ns.width, ns.height, ns.fps, full=bool(ns.full))
+    await know_the_gpu(core)
     events = core.subscribe()
 
     async def notices() -> None:

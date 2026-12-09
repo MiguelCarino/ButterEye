@@ -115,6 +115,25 @@ def test_bench_runs_and_lists() -> None:
     assert code == 0 and "recommended" in out
 
 
+@pytest.mark.parametrize("has_report", [False, True])
+def test_bench_runs_the_checks_first_without_a_report(has_report: bool) -> None:
+    """Which GPU a run is saved under, and whether TensorRT has an NVIDIA GPU,
+    come from the doctor report; a CLI process starts without one."""
+    fake = FakeCore.for_scenario("bench_results")
+    opened: list[Any] = []
+
+    async def open_fake(paths: Any) -> Any:
+        core = await fake.open(paths)
+        if not has_report:
+            core._report = None
+        opened.append(core)
+        return core
+
+    out, err = io.StringIO(), io.StringIO()
+    assert cli.main(["bench", "--json"], opener=open_fake, stdout=out, stderr=err) == 0
+    assert opened[0].fake_call_count("doctor") == (0 if has_report else 1)
+
+
 def test_render_follows_the_job_to_the_end(tmp_path: Path) -> None:
     src = tmp_path / "film.mkv"
     src.write_bytes(b"x")
