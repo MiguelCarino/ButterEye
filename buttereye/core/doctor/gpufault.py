@@ -1,6 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 The ButterEye contributors
-"""NVIDIA Xid scan of the kernel log (``journalctl -k``) - SCOPE F1, spike M0(f).
+"""GPU fault scan of the kernel log (``journalctl -k``) - SCOPE F1, spike M0(f).
+
+NVIDIA prints numbered Xid lines; amdgpu prints page faults (``[gfxhub] page
+fault``) and ring timeouts (``ring gfx_0.0.0 timeout``), each followed by a line
+naming the process. Both drivers' faults become ``XidEvent``s: an amdgpu fault has
+no Xid number and gets a negative code (``AMD_PAGE_FAULT``, ``AMD_RING_TIMEOUT``)
+that ``fault_name`` turns into words. Before this the scan read NVIDIA lines only,
+and an AMD GPU always showed "No GPU faults" whatever its kernel log said.
 
 A RIFE-ncnn session can finish with the right frame rate and still have faulted
 the GPU, so ButterEye counts kernel Xid lines instead of trusting exit codes.
@@ -61,7 +68,7 @@ import re
 import tempfile
 import time
 from collections.abc import Collection, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from buttereye.core import osapi
@@ -83,6 +90,28 @@ _XID = re.compile(
     r"NVRM: Xid\s*(?:\((?P<pci>PCI:[0-9A-Fa-f:.]+)\))?\s*:?\s*(?P<xid>\d+)\s*,\s*(?P<rest>.*)$"
 )
 _PID = re.compile(r"\bpid=(?P<pid>\d+|'<unknown>')")
+#: amdgpu's faults: the PCI address the device prefix carries, then the kind
+_AMD = re.compile(
+    r"amdgpu (?P<pci>[0-9A-Fa-f]{4}:[0-9A-Fa-f]{2}:[0-9A-Fa-f]{2}\.[0-7]):.*?"
+    r"(?:(?P<pf>page fault)|(?P<rt>ring \S+ timeout))"
+)
+#: the line after an amdgpu fault naming its process, in the kernel's three
+#: wordings: "Process mpv pid 1 thread vo pid 2", "Process information: process
+#: mpv pid 1 ...", and " in process mpv pid 1 ..." / "for process mpv pid 1 ..."
+_AMD_PROC = re.compile(
+    r"amdgpu (?P<pci>[0-9A-Fa-f]{4}:[0-9A-Fa-f]{2}:[0-9A-Fa-f]{2}\.[0-7]):.*?"
+    r"[Pp]rocess (?:information: process )?(?P<name>\S+) pid (?P<pid>\d+)"
+)
+#: ``XidEvent.xid`` of an amdgpu VM page fault (amdgpu has no Xid numbers)
+AMD_PAGE_FAULT = -1
+#: ``XidEvent.xid`` of an amdgpu ring (job) timeout, which a GPU reset follows
+AMD_RING_TIMEOUT = -2
+_AMD_NAMES = {AMD_PAGE_FAULT: "amdgpu page fault", AMD_RING_TIMEOUT: "amdgpu ring timeout"}
+#: ``journalctl --grep`` for both drivers (PCRE2; the capital letters make it
+#: case-sensitive). A process line alone is kept only next to a fault.
+JOURNAL_GREP = r"NVRM: Xid|amdgpu .*(page fault|ring \S+ timeout|[Pp]rocess .* pid)"
+#: ``journalctl`` command a fault row offers, for both drivers
+JOURNAL_COMMAND = "journalctl -k -g 'NVRM: Xid|amdgpu .*(page fault|timeout)'"
 _NAME = re.compile(r"\bname=(?P<name>[^,]+)")
 
 _DENIED = (
@@ -133,10 +162,30 @@ class XidScan:
         return frozenset(e.process for e in self.events if e.process)
 
 
+def fault_name(xid: int) -> str:
+    """How a fault is named in a row: "Xid 13", "amdgpu page fault"."""
+    return _AMD_NAMES.get(xid, f"Xid {xid}")
+
+
+def _fault_names(events: Iterable[XidEvent]) -> str:
+    xids = sorted({e.xid for e in events}, key=lambda x: (x < 0, abs(x)))  # Xids, then amdgpu
+    return ", ".join(fault_name(x) for x in xids)
+
+
 def parse_xid(message: str) -> XidLine | None:
+    """One NVIDIA Xid line or one amdgpu fault line; None for anything else
+    (including amdgpu's process lines, which ``parse_journal_json`` attaches)."""
     m = _XID.search(message)
     if not m:
-        return None
+        a = _AMD.search(message)
+        if a is None:
+            return None
+        return XidLine(
+            xid=AMD_PAGE_FAULT if a.group("pf") else AMD_RING_TIMEOUT,
+            pci=a.group("pci").lower(),
+            pid=None,
+            process=None,
+        )
     rest = m.group("rest")
     pid_m = _PID.search(rest)
     pid = int(pid_m.group("pid")) if pid_m and pid_m.group("pid").isdigit() else None
@@ -166,7 +215,11 @@ def _message(v: object) -> str | None:
 
 
 def parse_journal_json(text: str) -> tuple[XidEvent, ...]:
-    """Xid events from ``journalctl -o json`` output (other lines ignored)."""
+    """Xid events from ``journalctl -o json`` output (other lines ignored).
+
+    An amdgpu fault names its process on the next line: that line fills in the
+    pid and process of the newest pid-less amdgpu fault on the same device logged
+    within a second before it."""
     out: list[XidEvent] = []
     for ln in text.splitlines():
         ln = ln.strip()
@@ -183,6 +236,15 @@ def parse_journal_json(text: str) -> tuple[XidEvent, ...]:
             continue
         x = parse_xid(msg)
         if x is None:
+            proc = _AMD_PROC.search(msg)
+            if proc is not None:
+                _attach_amd_process(
+                    out,
+                    proc.group("pci").lower(),
+                    int(proc.group("pid")),
+                    proc.group("name"),
+                    _as_int(rec.get("__MONOTONIC_TIMESTAMP")),
+                )
             continue
         boot = rec.get("_BOOT_ID")
         out.append(
@@ -198,6 +260,23 @@ def parse_journal_json(text: str) -> tuple[XidEvent, ...]:
             )
         )
     return tuple(out)
+
+
+def _attach_amd_process(
+    out: list[XidEvent], pci: str, pid: int, name: str, monotonic_us: int | None
+) -> None:
+    for i in range(len(out) - 1, max(-1, len(out) - 9), -1):
+        e = out[i]
+        if e.xid >= 0 or e.pci != pci or e.pid is not None:
+            continue
+        if (
+            monotonic_us is not None
+            and e.monotonic_us is not None
+            and not 0 <= monotonic_us - e.monotonic_us <= 1_000_000
+        ):
+            continue
+        out[i] = replace(e, pid=pid, process=name)
+        return
 
 
 def _t(e: XidEvent) -> float:
@@ -330,7 +409,7 @@ async def scan_xid(
         return XidScan(False, (), WINDOWS_NOT_CHECKED)
     if osapi.IS_MACOS:
         return XidScan(False, (), MACOS_NOT_READ)
-    argv = [journalctl, "-k", "--no-pager", "-q", "-o", "json", "--grep=NVRM: Xid"]
+    argv = [journalctl, "-k", "--no-pager", "-q", "-o", "json", f"--grep={JOURNAL_GREP}"]
     if since_wall is not None:
         argv.append(f"--since=@{max(0, int(since_wall) - 1)}")
     res = await run(argv, timeout_s=timeout_s)
@@ -484,19 +563,19 @@ def doctor_xid_findings(
                 section=Section.GPU_FAULT,
                 severity=Severity.INFO,
                 code=None,
-                title=M("Older NVIDIA GPU faults in the kernel log"),
+                title=M("Older GPU faults in the kernel log"),
                 cause=M(
-                    "The kernel log has {n} older NVIDIA GPU fault(s) (Xid {xids}) at "
+                    "The kernel log has {n} older GPU fault(s) ({xids}) at "
                     "{span}, {before}. They don't count against the current setup.",
                     {
                         "n": old.count,
-                        "xids": ", ".join(str(x) for x in sorted({e.xid for e in older})),
+                        "xids": _fault_names(older),
                         "span": span,
                         "before": before,
                     },
                 ),
                 fix=M("Nothing to do. If new faults appear, they are reported above."),
-                commands=("journalctl -k -g 'NVRM: Xid'",),
+                commands=(JOURNAL_COMMAND,),
                 evidence=lines if len(lines) <= max_evidence else lines[-max_evidence:],
             )
         )
@@ -529,8 +608,8 @@ def xid_finding(
                 "macOS does keep a GPU fault history - the graphics device publishes "
                 '"GPU Restart Count" and "Last GPU Restart" - but reading it needs the '
                 "IOReport API or powermetrics as root, and ButterEye does neither yet. "
-                "On Linux it counts NVIDIA Xid errors in the kernel log; a Mac has no "
-                "NVIDIA GPU."
+                "On Linux it counts NVIDIA and AMD GPU faults in the kernel log, which "
+                "a Mac doesn't have."
             ),
             fix=M(""),
         )
@@ -542,7 +621,7 @@ def xid_finding(
             code=None,
             title=M("GPU faults aren't checked on Windows"),
             cause=M(
-                "On Linux ButterEye counts NVIDIA Xid errors in the kernel log. Windows "
+                "On Linux ButterEye counts GPU faults in the kernel log. Windows "
                 "records GPU faults in its event log instead, which ButterEye doesn't read yet."
             ),
             fix=M(""),
@@ -555,8 +634,7 @@ def xid_finding(
             code=ErrorCode.JOURNAL_UNREADABLE,
             title=M("Couldn't read the kernel log; GPU faults can't be checked"),
             cause=M(
-                "ButterEye looks for NVIDIA Xid errors in journalctl -k, but it could not "
-                "read it: {why}",
+                "ButterEye looks for GPU faults in journalctl -k, but it could not read it: {why}",
                 {"why": scan.error or "unknown"},
             ),
             fix=M(
@@ -574,11 +652,10 @@ def xid_finding(
             severity=Severity.OK,
             code=None,
             title=M("No GPU faults in the kernel log"),
-            cause=M("No NVIDIA Xid errors {since}.", {"since": since_text}),
+            cause=M("No NVIDIA Xid errors or amdgpu faults {since}.", {"since": since_text}),
             fix=M(""),
         )
     ours = bool(scan.processes & RIFE_PROCESS_NAMES) if blame is None else blame
-    xids = sorted({e.xid for e in scan.events})
     lines = scan.lines
     evidence = lines if len(lines) <= max_evidence else lines[-max_evidence:]
     return Finding(
@@ -586,13 +663,13 @@ def xid_finding(
         section=Section.GPU_FAULT,
         severity=Severity.DEGRADED,
         code=ErrorCode.RIFE_GPU_FAULT,
-        title=M("GPU fault in RIFE-ncnn") if ours else M("NVIDIA GPU faults in the kernel log"),
+        title=M("GPU fault in RIFE-ncnn") if ours else M("GPU faults in the kernel log"),
         cause=M(
-            "The kernel log has {n} NVIDIA GPU fault(s) (Xid {xids}) {since}{who}. "
+            "The kernel log has {n} GPU fault(s) ({xids}) {since}{who}. "
             "A video can keep playing sound over a frozen picture after such a fault.",
             {
                 "n": n,
-                "xids": ", ".join(str(x) for x in xids),
+                "xids": _fault_names(scan.events),
                 "since": since_text,
                 "who": (
                     ", raised by " + ", ".join(sorted(scan.processes)) if scan.processes else ""
@@ -611,7 +688,7 @@ def xid_finding(
                 "was playing, report it with the lines below."
             )
         ),
-        commands=("journalctl -k -g 'NVRM: Xid'",),
+        commands=(JOURNAL_COMMAND,),
         evidence=evidence,
     )
 
@@ -626,6 +703,11 @@ __all__ = [
     "XidEvent",
     "XidScan",
     "parse_xid",
+    "fault_name",
+    "AMD_PAGE_FAULT",
+    "AMD_RING_TIMEOUT",
+    "JOURNAL_GREP",
+    "JOURNAL_COMMAND",
     "parse_journal_json",
     "group_faults",
     "filter_events",

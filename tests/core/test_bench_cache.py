@@ -20,12 +20,14 @@ from buttereye.core.types import BackendId
 from buttereye.gui.simple_window import current_results
 
 
-def _ctx(trt_setting: bool | None, tmp_path: Path) -> Any:
+def _ctx(trt_setting: bool | None, tmp_path: Path, report: Any = None) -> Any:
     cfg = sc.default_config()
     cfg = dataclasses.replace(
         cfg, general=dataclasses.replace(cfg.general, trt_experimental=trt_setting)
     )
-    return pytypes.SimpleNamespace(config=lambda: cfg, paths=sc.fake_paths(tmp_path))
+    return pytypes.SimpleNamespace(
+        config=lambda: cfg, paths=sc.fake_paths(tmp_path), last_report=lambda: report
+    )
 
 
 @pytest.mark.parametrize(("setting", "measured"), [(None, True), (True, True), (False, False)])
@@ -41,6 +43,22 @@ def test_tensorrt_is_measured_unless_turned_off(
     cands = runner.trt_candidates(_ctx(setting, tmp_path))
     assert bool(cands) is measured
     assert all(c.backend is BackendId.RIFE_TRT for c in cands)
+
+
+def test_tensorrt_not_measured_without_an_nvidia_gpu(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A card swap leaves libnvinfer, trtexec and vstrt behind on an AMD machine."""
+    inst = trt.TrtInstall(
+        vstrt_dir=tmp_path, vsmlrt_dir=tmp_path, python_dirs=(), models_dir=tmp_path,
+        trtexec=Path("/usr/bin/trtexec"), vstrt_version="v16.3.test1", trt_version="11.3.0",
+    )  # fmt: skip
+    monkeypatch.setattr(trt, "find_install", lambda paths, which=None: inst)
+    monkeypatch.setattr(trt, "available_models", lambda i: frozenset({"rife-v4.26_ensembleFalse"}))
+    amd = pytypes.SimpleNamespace(
+        hardware=pytypes.SimpleNamespace(gpus=(), vulkan=(pytypes.SimpleNamespace(vendor="AMD"),))
+    )
+    assert runner.trt_candidates(_ctx(None, tmp_path, amd)) == ()
 
 
 def test_tensorrt_not_measured_without_vstrt(

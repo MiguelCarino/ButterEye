@@ -43,9 +43,13 @@ PROFILE = "buttereye"
 #: Copy-back decoding for the VapourSynth bridge (§4.3), NVDEC first: with mpv
 #: 0.41 ``auto-copy`` settles on vulkan-copy on NVIDIA, about 1.6-2x the CPU of
 #: nvdec-copy for the same frames. Without NVIDIA/CUDA nvdec-copy fails to start
-#: and mpv falls through to ``auto-copy`` exactly as before. The profile file
-#: (``data/mpv/buttereye.conf``) gets the same value from ``write_include``.
-HWDEC = "nvdec-copy,auto-copy"
+#: and VA-API is next, the decoder AMD (radeonsi) and Intel (iHD) ship; named
+#: rather than left to ``auto-copy`` so an AMD card decodes the same way every
+#: start. Where VA-API lacks the codec (Fedora's own Mesa has no H.264 or HEVC;
+#: RPM Fusion's mesa-va-drivers-freeworld does) mpv falls through to
+#: ``auto-copy``. The profile file (``data/mpv/buttereye.conf``) gets the same
+#: value from ``write_include``.
+HWDEC = "nvdec-copy,vaapi-copy,auto-copy"
 #: macOS: VideoToolbox first. No Mac has NVDEC, so the NVIDIA probe only fails
 #: (and logs) at every start, and ``auto-copy`` may try vulkan-copy through
 #: MoltenVK before VideoToolbox.

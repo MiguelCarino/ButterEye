@@ -633,6 +633,9 @@ def _trt(ctx: ProviderContext, profile: Profile | None) -> tuple[trt.TrtInstall,
     cfg = _config(ctx)
     if cfg is None or not cfg.general.trt_experimental:
         return None
+    report = ctx.last_report()
+    if not trt.has_nvidia_gpu(report.hardware if report is not None else None):
+        return None
     inst = trt.find_install(ctx.paths)
     if inst is None:
         return None

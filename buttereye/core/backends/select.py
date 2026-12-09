@@ -56,7 +56,10 @@ from buttereye.core.types import (
 MODEL_HIGH = "rife-v4.26_ensembleFalse"
 MODEL_MID = "rife-v4.22_lite_ensembleFalse"
 MODEL_LOW = "rife-v4.18_ensembleFalse"  # fallback; v4.25-lite dropped (Xid 109, M0(f))
-HIGH_END_HEAP = 16 * 2**30
+#: a "16 GB" card and up. Not 16 GiB: a card is sold by its memory chips and
+#: drivers keep some back, so a 16 GB RX 9070 XT's Vulkan heap is 15.62 GiB on
+#: RADV and missed a 16 GiB line; 12 GB cards stay well below this one
+HIGH_END_HEAP = 15 * 2**30
 
 
 def _finding(report: DoctorReport, fid: str) -> Finding | None:
@@ -399,7 +402,9 @@ def _from_bench(
     (``runner.repeat_faulters``), which the stored result does not record.
     """
     for res in sorted(bench, key=lambda r: r.when, reverse=True):
-        if res.recommended is None or (gpu and res.gpu_uuid and res.gpu_uuid != gpu):
+        # a run on another GPU, or one that recorded none, is not this GPU's
+        # evidence: after a card swap it would hand the new card the old one's pick
+        if res.recommended is None or (gpu and (res.gpu_uuid or "").lower() != gpu.lower()):
             continue
         rec = next((m for m in res.measurements if m.label == res.recommended), None)
         if rec is not None and _usable(rec, ranked, res):

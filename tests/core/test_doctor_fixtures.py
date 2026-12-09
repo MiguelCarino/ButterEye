@@ -591,7 +591,7 @@ async def test_hdr10_encoder_missing(box: Box) -> None:
 
 @pytest.mark.parametrize(
     ("macos", "command"),
-    [(True, "hwdec=videotoolbox-copy,auto-copy"), (False, "hwdec=nvdec-copy,auto-copy")],
+    [(True, "hwdec=videotoolbox-copy,auto-copy"), (False, "hwdec=nvdec-copy,vaapi-copy,auto-copy")],
 )
 def test_hwdec_conflict_suggests_this_platforms_copy_back(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, macos: bool, command: str

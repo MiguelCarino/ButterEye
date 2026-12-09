@@ -277,6 +277,9 @@ def trt_candidates(ctx: ProviderContext) -> tuple[Candidate, ...]:
             return ()
     except ButterEyeError:
         return ()
+    report = ctx.last_report()
+    if not trt.has_nvidia_gpu(report.hardware if report is not None else None):
+        return ()
     inst = trt.find_install(ctx.paths)
     if inst is None:
         return ()

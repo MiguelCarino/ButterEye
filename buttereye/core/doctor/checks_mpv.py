@@ -425,10 +425,10 @@ def conflict_findings(
                 {"path": str(conf)},
             )
         else:
-            copy_back = "nvdec-copy,auto-copy"
+            copy_back = "nvdec-copy,vaapi-copy,auto-copy"
             hwdec_fix = M(
-                "Use a copy-back mode in {path}: hwdec=auto-copy, or "
-                "hwdec=nvdec-copy,auto-copy on NVIDIA (less CPU).",
+                "Use a copy-back mode in {path}: hwdec=nvdec-copy,vaapi-copy,auto-copy "
+                "(NVIDIA's decoder first, then VA-API for AMD and Intel).",
                 {"path": str(conf)},
             )
         out.append(

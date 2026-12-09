@@ -1344,7 +1344,14 @@ class ProfilesPage(Page):
         self._populating = True
         try:
             combo.clear()
-            trt_on = cfg is not None and cfg.general.trt_experimental is not False
+            trt_st = self._backends.get(BackendId.RIFE_TRT)
+            # TRT_UNSUPPORTED = it can never run here (no NVIDIA GPU, the AppImage),
+            # not "not set up yet": leftover files after a card swap don't list it
+            trt_on = (
+                cfg is not None
+                and cfg.general.trt_experimental is not False
+                and (trt_st is None or trt_st.code is not ErrorCode.TRT_UNSUPPORTED)
+            )
             choices: list[BackendId | str] = ["auto", BackendId.RIFE_NCNN]
             if trt_on or (p is not None and p.backend == BackendId.RIFE_TRT):
                 choices.append(BackendId.RIFE_TRT)

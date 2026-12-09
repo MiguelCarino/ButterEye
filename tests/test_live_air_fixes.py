@@ -658,7 +658,7 @@ def test_videotoolbox_first_on_macos(monkeypatch: pytest.MonkeyPatch, tmp_path: 
     argv = launcher.build_argv("mpv", include=tmp_path / "i", socket=tmp_path / "s", file=Path("f"))
     assert "--hwdec=videotoolbox-copy,auto-copy" in argv
     monkeypatch.setattr(osapi, "IS_MACOS", False)
-    assert launcher.hwdec() == launcher.HWDEC == "nvdec-copy,auto-copy"
+    assert launcher.hwdec() == launcher.HWDEC == "nvdec-copy,vaapi-copy,auto-copy"
     assert launcher.include_text() == launcher.CONF_TEMPLATE.read_text(encoding="utf-8")
 
 

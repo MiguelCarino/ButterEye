@@ -205,6 +205,22 @@ async def test_cap_skips_other_gpu_and_faults(
     assert cap == pytest.approx(69.0 / live.LIVE_HEADROOM)
 
 
+async def test_cap_skips_a_gpu_that_is_gone_or_unrecorded(
+    tmp_path: Path, bench_history: list[BenchResult]
+) -> None:
+    """A card swap: the old card's runs name a GPU that is no longer there, and
+    some older runs recorded none. Neither is this GPU's speed."""
+    ctx = FakeCtx(sc.fake_paths(tmp_path), sc.default_config(), DEVICES)
+    s = _session(tmp_path, ctx)
+    now = datetime(2026, 10, 1, tzinfo=UTC)
+    bench_history += [
+        _result(now, _m(200.0, 220.0, realtime=True), gpu="dddddddd-0000-0000-0000-00000000000d"),
+        _result(now, _m(190.0, 220.0, realtime=True), gpu=None),
+    ]
+    model = "rife-v4.26_ensembleFalse"
+    assert await s.sustainable_fps(BackendId.RIFE_NCNN, model, _facts(), ctx.cfg) is None
+
+
 # ---------------------------------------------------------------------------
 # Finding 4: GPU override as index / any-case UUID
 # ---------------------------------------------------------------------------

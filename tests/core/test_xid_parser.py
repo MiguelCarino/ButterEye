@@ -148,7 +148,7 @@ def test_finding_ok_and_fault() -> None:
     other = XidEvent(31, "PCI:0000:01:00", 999, "steam", 1, 1, BOOT, "NVRM: Xid ... 31, pid=999")
     g = xid_finding(XidScan(True, (other,)), since_text="since this boot")
     assert g.code is ErrorCode.RIFE_GPU_FAULT
-    assert g.title.key == "NVIDIA GPU faults in the kernel log"
+    assert g.title.key == "GPU faults in the kernel log"
 
 
 def _stub(tmp_path: Path, name: str, body: str) -> str:
@@ -270,7 +270,7 @@ def test_generic_vo_fault_is_neutral_unless_pid_was_recorded() -> None:
     scan = XidScan(True, (vo,))
     neutral = gpufault.doctor_xid_findings(scan, marker=None, installed_at=INSTALLED)[0]
     assert neutral.severity is Severity.DEGRADED
-    assert neutral.title.key == "NVIDIA GPU faults in the kernel log"
+    assert neutral.title.key == "GPU faults in the kernel log"
     assert "MVTools" not in neutral.fix.key
     marker = gpufault.SessionMarker(INSTALLED + 500, frozenset({300001}))
     ours = gpufault.doctor_xid_findings(scan, marker=marker, installed_at=INSTALLED)[0]
@@ -297,7 +297,7 @@ def test_boot_fallback_is_neutral() -> None:
     scan = XidScan(True, (_ev(31, 5, "vspipe", INSTALLED),))
     (f,) = gpufault.doctor_xid_findings(scan, marker=None, installed_at=None)
     assert f.severity is Severity.DEGRADED and f.cause.params["since"] == "since this boot"
-    assert f.title.key == "NVIDIA GPU faults in the kernel log"
+    assert f.title.key == "GPU faults in the kernel log"
     unreadable = gpufault.doctor_xid_findings(
         XidScan(False, (), "denied"), marker=None, installed_at=INSTALLED
     )

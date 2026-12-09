@@ -1154,9 +1154,13 @@ class _Session:
             req = getattr(result, "request", None)
             if req is None:
                 continue
+            # a GPU engine's speed holds for the GPU it was measured on only: a run
+            # on a GPU that is gone (a card swapped out) or that never recorded
+            # one says nothing about this one, and trusting it handed a new card
+            # the old card's speeds until live drops pulled them down
             if backend in decide.GPU_BACKENDS and current is not None:
                 measured_on = _resolve_device(devices, getattr(result, "gpu_uuid", None))
-                if measured_on is not None and measured_on.uuid != current.uuid:
+                if measured_on is None or measured_on.uuid != current.uuid:
                     continue
             when = getattr(result, "when", None)
             stamp = when.timestamp() if isinstance(when, datetime) else -math.inf
@@ -1565,6 +1569,9 @@ class _Session:
         turned it off or something is missing (doctor's TensorRT section says what).
         Unset counts as on: setting TensorRT up is the opt-in (§5.2)."""
         if cfg is None or cfg.general.trt_experimental is False:
+            return None, None
+        report = self.ctx.last_report()
+        if not trt.has_nvidia_gpu(report.hardware if report is not None else None):
             return None, None
         inst = trt.find_install(self.ctx.paths)
         if inst is None:

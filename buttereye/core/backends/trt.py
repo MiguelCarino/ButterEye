@@ -46,7 +46,7 @@ from buttereye.core import osapi
 from buttereye.core.doctor.text import M
 from buttereye.core.errors import ButterEyeError, ErrorCode
 from buttereye.core.ops import process_group
-from buttereye.core.types import BackendId, Paths
+from buttereye.core.types import BackendId, HardwareInfo, Paths
 
 _log = logging.getLogger(__name__)
 
@@ -161,6 +161,22 @@ def problems(paths: Paths, which: Callable[[str], str | None] = shutil.which) ->
             f"{paths.data_dir / PYTHON_SUBDIR} (needed for fp16 engines)"
         )
     return tuple(out)
+
+
+def has_nvidia_gpu(hardware: HardwareInfo | None) -> bool:
+    """Whether TensorRT has a GPU to run on: False when the doctor's hardware
+    report lists GPUs and none of them is NVIDIA, True when there is no report yet
+    (unknown, so nothing is taken away before the checks run).
+
+    ``find_install`` only finds files, and a card swap leaves them behind: an AMD
+    or Intel machine that once had an NVIDIA card still has libnvinfer, trtexec
+    and vstrt, and without this the speed test, live play and renders offered a
+    TensorRT engine that could only fail ("nvidia-smi didn't report the GPU")."""
+    if hardware is None:
+        return True
+    vendors = [g.vendor for g in getattr(hardware, "gpus", ())]
+    vendors += [d.vendor for d in getattr(hardware, "vulkan", ())]
+    return any("nvidia" in v.lower() for v in vendors)
 
 
 def find_install(
