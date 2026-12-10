@@ -58,6 +58,14 @@ Patch2:         buttereye-vs-rife-ncnn-model-path.patch
 # freed when no filter is left, so the idle cost is the instance and the
 # model's weights (~116 MiB). Not yet tested on Windows. Bit-identical.
 Patch3:         buttereye-vs-rife-ncnn-keep-instance.patch
+# AMD: ncnn's convolutions without shared-memory tiles (RX 9070 XT, rife-v4.26
+# 1080p: 16 % less GPU time a frame). Bit-identical. Both builds.
+Patch4:         buttereye-vs-rife-ncnn-amd-local-memory.patch
+# Bundled ncnn: mixed-pack channel concats written straight into the pack4 blob,
+# not through a pack1 staging copy and a repack (RIFE v4's 24-channel concats:
+# half the time). Bit-identical. Applied after ncnn is unpacked; not with
+# system_ncnn (%%autopatch -M 4).
+Patch5:         buttereye-vs-rife-ncnn-concat-pack4.patch
 
 BuildRequires:  gcc-c++
 BuildRequires:  meson
@@ -83,14 +91,16 @@ through ncnn. Installed into ButterEye's private plugin directory
 %autosetup -N -n %{name}-%{tag}
 cp -p %{SOURCE4} %{SOURCE5} %{SOURCE6} .
 %if %{with system_ncnn}
-%autopatch -p1
+%autopatch -p1 -M 4
 %else
 %patch -P1 -p1
 %patch -P2 -p1
 %patch -P3 -p1
+%patch -P4 -p1
 mkdir -p subprojects/ncnn/glslang
 tar -xzf %{SOURCE2} -C subprojects/ncnn --strip-components=1
 tar -xzf %{SOURCE3} -C subprojects/ncnn/glslang --strip-components=1
+%patch -P5 -p1
 cp -p subprojects/ncnn/LICENSE.txt LICENSE.ncnn.txt
 cp -p subprojects/ncnn/glslang/LICENSE.txt LICENSE.glslang.txt
 %endif

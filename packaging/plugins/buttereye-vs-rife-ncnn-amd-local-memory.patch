@@ -1,0 +1,28 @@
+ButterEye: ncnn's convolutions without shared-memory tiles on AMD GPUs.
+
+ncnn's Vulkan convolution and GEMM shaders stage their tiles through shared
+(local) memory by default. On RDNA4 the plain loads from the cache are faster:
+measured on a Radeon RX 9070 XT (RADV, Mesa 26.2.8) with rife-v4.26 2x at
+1080p, the flow network's GPU time a frame went from 34.7 ms to 29.1 ms
+(convolutions 12.9 -> 8.4 ms, deconvolutions 4.7 -> 3.7 ms), and every output
+frame is bit-identical (md5 over a synthetic pan and a real clip).
+
+Gated on the PCI vendor (0x1002): other vendors keep ncnn's default, as they
+were measured with it. Older AMD generations are untested.
+
+--- a/RIFE/rife.cpp
++++ b/RIFE/rife.cpp
+@@ -179,6 +179,13 @@
+     opt.use_fp16_storage = vkdev ? true : false;
+     opt.use_fp16_arithmetic = false;
+     opt.use_int8_storage = false;
++    // ButterEye: on AMD, ncnn's convolutions without their shared-memory tiles
++    // (straight from the cache). Measured on a Radeon RX 9070 XT (RDNA4, RADV,
++    // Mesa 26.2), rife-v4.26 2x at 1080p: 16 % less GPU time a frame, output
++    // bit-identical. Older AMD generations are untested; other vendors keep
++    // ncnn's default.
++    if (vkdev && vkdev->info.vendor_id() == 0x1002)
++        opt.use_shader_local_memory = false;
+ 
+     flownet.opt = opt;
+     contextnet.opt = opt;

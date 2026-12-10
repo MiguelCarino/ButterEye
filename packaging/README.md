@@ -61,6 +61,10 @@ RIFE's Windows model loading for MinGW builds (Windows-only code). One Fedora pa
 not applied yet: `plugins/buttereye-vs-rife-ncnn-keep-instance.patch` (the GPU instance
 and model kept across mpv's seeks) waits for a check that mpv still quits cleanly on
 real Windows hardware, since its GPU teardown would then run while the DLL unloads.
+Nor are the two RIFE speed patches, `plugins/buttereye-vs-rife-ncnn-amd-local-memory.patch`
+and `plugins/buttereye-vs-rife-ncnn-concat-pack4.patch`: both were measured on Linux
+(RADV, Radeon RX 9070 XT) only, bit-identical there; the Windows and macOS builds keep
+their own patch lists.
 
 The same chroot also builds, with `build-tools-in-chroot.sh`, the two Windows pieces
 the installer adds that Windows lacks, from pinned upstream releases (`windows/pins.sh`,

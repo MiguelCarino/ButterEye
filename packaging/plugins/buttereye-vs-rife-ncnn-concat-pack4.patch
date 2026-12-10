@@ -1,0 +1,278 @@
+ButterEye: ncnn's Vulkan Concat writes mixed-pack channel concats straight
+into the packed top blob.
+
+RIFE v4 concatenates full-resolution blobs of 3, 1 and 4 channels (the two
+warped frames, the timestep, the mask, the warped features, the flow) into
+one 24-channel blob before each IFBlock. One pack1 input makes upstream copy
+every input into a pack1 staging blob, one scalar a thread, then repack the
+whole staging blob to pack4: twice the traffic. With fp16 storage or fp32
+(scalars that can be stored one at a time) and a shape-less param (every
+specialization constant 0, as in the RIFE models), each input is now written
+into its lanes of the pack4 top blob directly: a pack4 input at a channel
+offset that is a multiple of 4 with the existing concat_pack4 shader, any
+other input with two new shaders that see the blobs as scalars
+(concat_pack1to4o, concat_pack4to4o). Other cases take the upstream path.
+
+Measured on a Radeon RX 9070 XT (RADV, Mesa 26.2.8), rife-v4.26 2x at 1080p:
+each of the four 24-channel concats 1.18 -> 0.58 ms, the flow network's GPU
+time a frame 29.1 -> 26.6 ms. Output bit-identical (md5, as above). Bundled
+ncnn only: applied after its sources are unpacked.
+
+diff -ruN a/subprojects/ncnn/src/layer/vulkan/concat_vulkan.cpp b/subprojects/ncnn/src/layer/vulkan/concat_vulkan.cpp
+--- a/subprojects/ncnn/src/layer/vulkan/concat_vulkan.cpp
++++ b/subprojects/ncnn/src/layer/vulkan/concat_vulkan.cpp
+@@ -35,6 +35,10 @@
+     pipeline_concat_pack8to4[1] = 0;
+     pipeline_concat_pack8to1[0] = 0;
+     pipeline_concat_pack8to1[1] = 0;
++    pipeline_concat_pack1to4o[0] = 0;
++    pipeline_concat_pack1to4o[1] = 0;
++    pipeline_concat_pack4to4o[0] = 0;
++    pipeline_concat_pack4to4o[1] = 0;
+ }
+ 
+ int Concat_vulkan::create_pipeline(const Option& _opt)
+@@ -207,6 +211,28 @@
+         pipeline_concat_pack8to1[1]->create(LayerShaderType::concat_pack8to1, opt, specializations);
+     }
+ 
++    // ButterEye: pack1 / unaligned pack4 inputs written straight into a pack4
++    // top blob (see forward)
++    if (shape.dims == 0 && axis == 0 && !opt.use_image_storage && !opt.use_shader_pack8
++            && (opt.use_fp16_storage || !opt.use_fp16_packed))
++    {
++        std::vector<vk_specialization_type> zero(1 + 12);
++        for (size_t i = 0; i < zero.size(); i++) zero[i].i = 0;
++        Mat lsz;
++        lsz.w = 16;
++        lsz.h = 4;
++        lsz.c = 1;
++        for (int i = 0; i < 2; i++)
++        {
++            pipeline_concat_pack1to4o[i] = new Pipeline(vkdev);
++            pipeline_concat_pack1to4o[i]->set_optimal_local_size_xyz(lsz);
++            pipeline_concat_pack1to4o[i]->create(LayerShaderType::concat_pack1to4o, opt, zero);
++            pipeline_concat_pack4to4o[i] = new Pipeline(vkdev);
++            pipeline_concat_pack4to4o[i]->set_optimal_local_size_xyz(lsz);
++            pipeline_concat_pack4to4o[i]->create(LayerShaderType::concat_pack4to4o, opt, zero);
++        }
++    }
++
+     return 0;
+ }
+ 
+@@ -242,6 +268,14 @@
+     pipeline_concat_pack8to1[0] = 0;
+     pipeline_concat_pack8to1[1] = 0;
+ 
++    for (int i = 0; i < 2; i++)
++    {
++        delete pipeline_concat_pack1to4o[i];
++        pipeline_concat_pack1to4o[i] = 0;
++        delete pipeline_concat_pack4to4o[i];
++        pipeline_concat_pack4to4o[i] = 0;
++    }
++
+     return 0;
+ }
+ 
+@@ -545,6 +579,48 @@
+         if (top_blob.empty())
+             return -100;
+ 
++        // ButterEye: a pack4 top blob from pack1 (or mixed) inputs, each written
++        // straight into its lanes; upstream copied every input into a pack1
++        // staging blob and repacked that (2x the traffic, one lane a thread)
++        bool direct = out_elempack == 4 && elempack < 4 && pipeline_concat_pack1to4o[0] && pipeline_concat_pack4[0];
++        for (size_t b = 0; direct && b < bottom_blobs.size(); b++)
++        {
++            const VkMat& bb = bottom_blobs[b];
++            direct = (bb.elempack == 1 || bb.elempack == 4) && bb.elemsize / bb.elempack == top_blob.elemsize / 4;
++        }
++        if (direct)
++        {
++            int coff = 0;
++            for (size_t b = 0; b < bottom_blobs.size(); b++)
++            {
++                const VkMat& bottom_blob = bottom_blobs[b];
++                const bool aligned4 = bottom_blob.elempack == 4 && coff % 4 == 0;
++                std::vector<VkMat> bindings(2);
++                bindings[0] = bottom_blob;
++                bindings[1] = top_blob;
++                std::vector<vk_constant_type> constants(13);
++                constants[0].i = bottom_blob.dims;
++                constants[1].i = bottom_blob.w;
++                constants[2].i = bottom_blob.h;
++                constants[3].i = bottom_blob.d;
++                constants[4].i = bottom_blob.c;
++                constants[5].i = bottom_blob.cstep;
++                constants[6].i = top_blob.dims;
++                constants[7].i = top_blob.w;
++                constants[8].i = top_blob.h;
++                constants[9].i = top_blob.d;
++                constants[10].i = top_blob.c;
++                constants[11].i = top_blob.cstep;
++                constants[12].i = aligned4 ? coff / 4 : coff;
++                const Pipeline* pipeline = aligned4 ? pipeline_concat_pack4[b % 2]
++                                           : bottom_blob.elempack == 4 ? pipeline_concat_pack4to4o[b % 2]
++                                           : pipeline_concat_pack1to4o[b % 2];
++                cmd.record_pipeline(pipeline, bindings, constants, bottom_blob);
++                coff += bottom_blob.c * bottom_blob.elempack;
++            }
++            return 0;
++        }
++
+         VkMat top_blob_unpacked = top_blob;
+         if (elempack < out_elempack)
+         {
+diff -ruN a/subprojects/ncnn/src/layer/vulkan/concat_vulkan.h b/subprojects/ncnn/src/layer/vulkan/concat_vulkan.h
+--- a/subprojects/ncnn/src/layer/vulkan/concat_vulkan.h
++++ b/subprojects/ncnn/src/layer/vulkan/concat_vulkan.h
+@@ -38,6 +38,10 @@
+     Pipeline* pipeline_concat_pack8[2];
+     Pipeline* pipeline_concat_pack8to4[2];
+     Pipeline* pipeline_concat_pack8to1[2];
++
++    // ButterEye: channel concat written straight into a pack4 top blob
++    Pipeline* pipeline_concat_pack1to4o[2];
++    Pipeline* pipeline_concat_pack4to4o[2];
+ };
+ 
+ } // namespace ncnn
+diff -ruN a/subprojects/ncnn/src/layer/vulkan/shader/concat_pack1to4o.comp b/subprojects/ncnn/src/layer/vulkan/shader/concat_pack1to4o.comp
+--- a/subprojects/ncnn/src/layer/vulkan/shader/concat_pack1to4o.comp
++++ b/subprojects/ncnn/src/layer/vulkan/shader/concat_pack1to4o.comp
+@@ -0,0 +1,63 @@
++// SPDX-License-Identifier: BSD-3-Clause (ncnn's licence; a ButterEye addition to it)
++// ButterEye: channel concat of a pack1 blob straight into a pack4 top blob at any
++// channel offset, one lane per invocation (no pack1 staging blob, no repacking).
++// Needs per-lane stores: fp32, or fp16 storage (not fp16 packed in uvec2).
++
++#version 450
++
++layout (constant_id = 0) const int axis = 0;
++
++#define shape_constant_id_offset 1
++layout (constant_id = shape_constant_id_offset + 0) const int dims = 0;
++layout (constant_id = shape_constant_id_offset + 1) const int w = 0;
++layout (constant_id = shape_constant_id_offset + 2) const int h = 0;
++layout (constant_id = shape_constant_id_offset + 3) const int d = 0;
++layout (constant_id = shape_constant_id_offset + 4) const int c = 0;
++layout (constant_id = shape_constant_id_offset + 5) const int cstep = 0;
++
++layout (constant_id = shape_constant_id_offset + 6) const int outdims = 0;
++layout (constant_id = shape_constant_id_offset + 7) const int outw = 0;
++layout (constant_id = shape_constant_id_offset + 8) const int outh = 0;
++layout (constant_id = shape_constant_id_offset + 9) const int outd = 0;
++layout (constant_id = shape_constant_id_offset + 10) const int outc = 0;
++layout (constant_id = shape_constant_id_offset + 11) const int outcstep = 0;
++
++layout (binding = 0) readonly buffer bottom_blob { sfp bottom_blob_data[]; };
++// the pack4 top blob seen as scalars: lane l of pack element i is scalar 4 * i + l
++layout (binding = 1) writeonly buffer top_blob { sfp top_blob_data[]; };
++
++layout (push_constant) uniform parameter
++{
++    int dims;
++    int w;
++    int h;
++    int d;
++    int c;
++    int cstep;
++
++    int outdims;
++    int outw;
++    int outh;
++    int outd;
++    int outc;
++    int outcstep;
++
++    int offset; // channel offset in the top blob, in channels (not packs)
++} p;
++
++void main()
++{
++    int gx = int(gl_GlobalInvocationID.x);
++    int gy = int(gl_GlobalInvocationID.y);
++    int gz = int(gl_GlobalInvocationID.z);
++
++    if (gx >= psc(w) || gy >= psc(h) || gz >= psc(c))
++        return;
++
++    const int gi = gz * psc(cstep) + gy * psc(w) + gx;
++
++    const int oc = gz + p.offset;
++    const int v_offset = (oc >> 2) * psc(outcstep) + gy * psc(outw) + gx;
++
++    buffer_cp1(top_blob_data, v_offset * 4 + (oc & 3), bottom_blob_data, gi);
++}
+diff -ruN a/subprojects/ncnn/src/layer/vulkan/shader/concat_pack4to4o.comp b/subprojects/ncnn/src/layer/vulkan/shader/concat_pack4to4o.comp
+--- a/subprojects/ncnn/src/layer/vulkan/shader/concat_pack4to4o.comp
++++ b/subprojects/ncnn/src/layer/vulkan/shader/concat_pack4to4o.comp
+@@ -0,0 +1,66 @@
++// SPDX-License-Identifier: BSD-3-Clause (ncnn's licence; a ButterEye addition to it)
++// ButterEye: channel concat of a pack4 blob into a pack4 top blob at a channel
++// offset that is not a multiple of 4: each of its 4 lanes lands in the top lane
++// it belongs to (no pack1 staging blob, no repacking). Needs per-lane stores:
++// fp32, or fp16 storage (not fp16 packed in uvec2).
++
++#version 450
++
++layout (constant_id = 0) const int axis = 0;
++
++#define shape_constant_id_offset 1
++layout (constant_id = shape_constant_id_offset + 0) const int dims = 0;
++layout (constant_id = shape_constant_id_offset + 1) const int w = 0;
++layout (constant_id = shape_constant_id_offset + 2) const int h = 0;
++layout (constant_id = shape_constant_id_offset + 3) const int d = 0;
++layout (constant_id = shape_constant_id_offset + 4) const int c = 0;
++layout (constant_id = shape_constant_id_offset + 5) const int cstep = 0;
++
++layout (constant_id = shape_constant_id_offset + 6) const int outdims = 0;
++layout (constant_id = shape_constant_id_offset + 7) const int outw = 0;
++layout (constant_id = shape_constant_id_offset + 8) const int outh = 0;
++layout (constant_id = shape_constant_id_offset + 9) const int outd = 0;
++layout (constant_id = shape_constant_id_offset + 10) const int outc = 0;
++layout (constant_id = shape_constant_id_offset + 11) const int outcstep = 0;
++
++// both pack4 blobs seen as scalars: lane l of pack element i is scalar 4 * i + l
++layout (binding = 0) readonly buffer bottom_blob { sfp bottom_blob_data[]; };
++layout (binding = 1) writeonly buffer top_blob { sfp top_blob_data[]; };
++
++layout (push_constant) uniform parameter
++{
++    int dims;
++    int w;
++    int h;
++    int d;
++    int c;
++    int cstep;
++
++    int outdims;
++    int outw;
++    int outh;
++    int outd;
++    int outc;
++    int outcstep;
++
++    int offset; // channel offset in the top blob, in channels (not packs)
++} p;
++
++void main()
++{
++    int gx = int(gl_GlobalInvocationID.x);
++    int gy = int(gl_GlobalInvocationID.y);
++    int gz = int(gl_GlobalInvocationID.z);
++
++    if (gx >= psc(w) || gy >= psc(h) || gz >= psc(c))
++        return;
++
++    const int gi = gz * psc(cstep) + gy * psc(w) + gx;
++
++    const int xy = gy * psc(outw) + gx;
++    for (int i = 0; i < 4; i++)
++    {
++        const int oc = gz * 4 + i + p.offset;
++        buffer_cp1(top_blob_data, ((oc >> 2) * psc(outcstep) + xy) * 4 + (oc & 3), bottom_blob_data, gi * 4 + i);
++    }
++}
