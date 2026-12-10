@@ -46,7 +46,7 @@ from buttereye.core.types import (
 )
 from tests.integration.test_live_play import Live, _alive, _make_clip
 
-pytestmark = [pytest.mark.integration, pytest.mark.devbox, pytest.mark.gpu]
+pytestmark = [pytest.mark.integration, pytest.mark.devbox, pytest.mark.gpu, pytest.mark.nvidia]
 
 #: the user's real data folder, resolved before the fixtures move HOME. Where ButterEye's
 #: folders can't be resolved at all (no XDG_RUNTIME_DIR in a CI job), there is no setup to use.

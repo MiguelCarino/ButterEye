@@ -163,6 +163,21 @@ def have_gpu() -> tuple[bool, str]:
 
 
 @functools.cache
+def have_nvidia() -> tuple[bool, str]:
+    """TensorRT (CUDA) needs an NVIDIA GPU on NVIDIA's own driver, which is what
+    creates ``/dev/nvidia0``. ``gpu`` alone is not enough: a machine whose NVIDIA
+    card was swapped for an AMD or Intel one keeps libnvinfer, trtexec and vstrt
+    (so ``trt.problems`` finds nothing missing), and every TensorRT script then
+    failed with "CUDA driver version is insufficient for CUDA runtime version"
+    (measured on the dev box after its RX 9070 XT went in, 2026-12-09)."""
+    if sys.platform != "linux":
+        return False, "TensorRT is tested on Linux only"
+    if Path("/dev/nvidia0").exists():
+        return True, ""
+    return False, "needs an NVIDIA GPU on NVIDIA's driver (/dev/nvidia0) for TensorRT"
+
+
+@functools.cache
 def have_devbox() -> tuple[bool, str]:
     if shutil.which("rpm") is None:
         return False, "needs rpm and the buttereye-* RPMs"
@@ -178,7 +193,12 @@ def have_devbox() -> tuple[bool, str]:
     return True, ""
 
 
-_GATES = {"integration": have_integration, "gpu": have_gpu, "devbox": have_devbox}
+_GATES = {
+    "integration": have_integration,
+    "gpu": have_gpu,
+    "nvidia": have_nvidia,
+    "devbox": have_devbox,
+}
 
 
 def pytest_runtest_setup(item: pytest.Item) -> None:

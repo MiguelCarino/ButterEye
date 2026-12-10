@@ -114,6 +114,7 @@ asyncio_default_fixture_loop_scope = "function"
 markers = [
     "integration: needs real mpv and vspipe (run with --vo=null --ao=null)",
     "gpu: needs a real GPU (/dev/nvidia0 or a non-CPU Vulkan device)",
+    "nvidia: needs an NVIDIA GPU on NVIDIA's driver (/dev/nvidia0): TensorRT",
     "devbox: needs the installed buttereye-* RPMs of the dev box",
     "manual: manual checklist item; never run automatically",
 ]

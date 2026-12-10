@@ -157,7 +157,7 @@ ENGINES = [
     pytest.param("mvtools", id="mvtools"),
     pytest.param("rife-ncnn", id="rife-ncnn", marks=pytest.mark.gpu),
     pytest.param("mvgpu", id="mvgpu", marks=pytest.mark.gpu),
-    pytest.param("rife-trt", id="rife-trt", marks=pytest.mark.gpu),
+    pytest.param("rife-trt", id="rife-trt", marks=[pytest.mark.gpu, pytest.mark.nvidia]),
 ]
 
 
@@ -196,6 +196,7 @@ def test_engines_repeat_the_frame_at_a_same_backdrop_cut(
 
 
 @pytest.mark.gpu
+@pytest.mark.nvidia
 def test_cascade_passes_rife_frames_through_and_repeats_at_a_cut(
     scripts: tuple[Path, Path],
 ) -> None:
@@ -252,6 +253,7 @@ def _backdrop_steps(frames: list[Any]) -> Any:
 
 
 @pytest.mark.gpu
+@pytest.mark.nvidia
 @pytest.mark.parametrize("model", DRBA)
 def test_drba_smooths_the_backdrop_and_keeps_the_drawing(
     scripts: tuple[Path, Path], model: str
@@ -268,6 +270,7 @@ def test_drba_smooths_the_backdrop_and_keeps_the_drawing(
 
 
 @pytest.mark.gpu
+@pytest.mark.nvidia
 @pytest.mark.parametrize("model", DRBA)
 def test_drba_at_a_cut_and_at_two_and_a_half_times(scripts: tuple[Path, Path], model: str) -> None:
     out = _render(scripts, "rife-trt", "cut", model=model)
