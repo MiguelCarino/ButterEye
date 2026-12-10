@@ -75,7 +75,7 @@ float px_c(int x, int y) { x = clamp(x, 0, p.w - 1); y = clamp(y, 0, p.h - 1); r
 ivec2 predictor(int px, int py, int pi, int px2, int py2) {
     // the last one is no motion at all: a level whose picture is too small to
     // show the detail (text, a fence: aliased or gone at 1/8 size) hands down a
-    // vector that the +-1 steps of the finer levels can never bring back, and
+    // vector that the small steps of the finer levels can never bring back, and
     // most of a picture is still or nearly so
     if (pi == 5) return ivec2(0);
     // and what this block's vector was a frame ago (pi 6, when there is one):

@@ -126,6 +126,14 @@ struct Tuning {
     bool fine = true;
     // MVGPU_SUBPEL=0: no 1/2 px refinement of the final motion (for comparisons)
     int subpel_steps = 1;
+    // The block searches' windows: +-coarse at the coarsest level, +-fine at the
+    // levels between, +-full (motion units) at full size, +-four for the 4x4
+    // blocks; MVGPU_RADII="coarse,fine,full,four" (tuning). Fine 2 and four 1
+    // (were 1 and 2), 2026-12-10: on 169 real moments worst areas 0.174 -> 0.185,
+    // squared error -0.5 %, flicker -1.5 %; on the 99 seven-frame moments 0.246
+    // -> 0.252, error -1 %; drawn scenes 0.663 -> 0.661 (large and small_fast
+    // lower, pan and thin higher); no slower (docs/spikes/m1a.md)
+    int coarse_radius = COARSE_RADIUS, fine_radius = 2, full_radius = 2, four_radius = 1;
     // MVGPU_MEDIAN=0: the plain component median at the full-size levels too (for
     // comparisons); otherwise a vector median kept only where it matches the block
     // about as well: SAD within med_rel of the block's own plus med_abs a pixel

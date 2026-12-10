@@ -13,9 +13,9 @@ smooth = core.mvgpu.Interpolate(clip, fps_num=120, fps_den=1[, device=0])
 - In: constant YUV 4:2:0, 8–16-bit integer, constant frame rate. Out: the same format at
   `fps_num/fps_den`, the same duration.
 - Per source pair: the frames are uploaded once and get a luma pyramid; a symmetric block
-  search centred on the in-between frame (8×8 blocks, ±8 at 1/8 size, ±1 refinement of the
-  block's and its neighbours' doubled vectors at every finer level, 3×3 vector median),
-  then a 4×4-block refinement at full size.
+  search centred on the in-between frame (8×8 blocks, ±8 at 1/8 size, ±2 refinement of the
+  block's and its neighbours' doubled vectors at the levels between and ±2 of motion at full
+  size, 3×3 vector median), then a ±1 4×4-block refinement at full size.
 - At full size the search works in whole pixels of *motion* (A → C) rather than of the
   half-vector, so 1, 3 or 5 px a frame (slow pans, credit rolls) is matched instead of being
   rounded to an even step; a last pass refines it to ½ px (`subpel.comp`), and the render
@@ -61,7 +61,8 @@ smooth = core.mvgpu.Interpolate(clip, fps_num=120, fps_den=1[, device=0])
   `-DSUBGROUP`); `MVGPU_SUBGROUP=0` keeps the shared-memory tree. The same vectors either
   way: the lowest score wins and, among equal scores, the first candidate.
 - For comparisons: `MVGPU_SELECT=0` (bilinear block vectors), `MVGPU_FINE=0` (no 4×4
-  level), `MVGPU_SUBPEL=0` (no ½ px refinement), `MVGPU_MEDIAN=0` (plain component median at
+  level), `MVGPU_SUBPEL=0` (no ½ px refinement; `2` adds a ¼ px step), `MVGPU_RADII=c,f,full,4`
+  (the search windows, default `8,2,2,1`), `MVGPU_UNI_R=r` (the source-frame search, default `64`), `MVGPU_MEDIAN=0` (plain component median at
   full size too), `MVGPU_OCC=lo,hi` (the mismatch ramp, default `0.12,0.36`; `9,10` turns it
   off), `MVGPU_ACT=x` (the credit for detail, default `0.5`; `0` turns it off),
   `MVGPU_FAIL=lo,hi` (the area mismatch where a frame fades to the plain blend, default

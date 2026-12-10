@@ -34,7 +34,10 @@ Tuning Tuning::from_env() {
     t.uni = !env_is("MVGPU_UNI", "0");
     t.uni_land = std::getenv("MVGPU_UNI_LAND") ? float(std::atof(std::getenv("MVGPU_UNI_LAND"))) : 4.0f;
     t.fine = !env_is("MVGPU_FINE", "0");
-    t.subpel_steps = env_is("MVGPU_SUBPEL", "0") ? 0 : 1;
+    t.subpel_steps = std::getenv("MVGPU_SUBPEL") ? std::atoi(std::getenv("MVGPU_SUBPEL")) : 1;
+    if (const char* r = std::getenv("MVGPU_RADII"))
+        std::sscanf(r, "%d,%d,%d,%d", &t.coarse_radius, &t.fine_radius, &t.full_radius, &t.four_radius);
+    if (const char* r = std::getenv("MVGPU_UNI_R")) t.uni_radius = std::atoi(r);
     t.checked_median = !env_is("MVGPU_MEDIAN", "0");
     t.tpen = std::getenv("MVGPU_TEMPORAL") ? float(std::atof(std::getenv("MVGPU_TEMPORAL"))) : 0.0f;
     t.act = std::getenv("MVGPU_ACT") ? float(std::atof(std::getenv("MVGPU_ACT"))) : 0.5f;
@@ -470,7 +473,7 @@ void Engine::record_vectors(VkCommandBuffer cmd, int a, bool follows) {
         bool full = l == 0;
         struct { uint32_t off; int32_t w, h, bw, bh, pw, ph, radius, npred, bs, pscale, half_units; float gdc, act; int32_t temporal; float tpen; } pc{
             loff[l], lw[l], lh[l], bw[l], bh[l],
-            coarse ? 1 : bw[l + 1], coarse ? 1 : bh[l + 1], coarse ? COARSE_RADIUS : full ? 2 : 1,
+            coarse ? 1 : bw[l + 1], coarse ? 1 : bh[l + 1], coarse ? tune.coarse_radius : full ? tune.full_radius : tune.fine_radius,
             coarse ? 1 : NPRED + (temporal ? 1 : 0),
             BLOCK, full ? 4 : 2, full ? 1 : 0, gdc, tune.act, temporal ? 1 : 0, tune.tpen};
         push(cmd, coarse ? p_search_coarse : full ? p_search_full : p_search_fine, ds_search[a][l], &pc, sizeof(pc));
@@ -483,9 +486,9 @@ void Engine::record_vectors(VkCommandBuffer cmd, int a, bool follows) {
         vk.CmdDispatch(cmd, (bw[l] + 15) / 16, (bh[l] + 15) / 16, 1);
         barrier(cmd);
     }
-    if (fine) {  // 4x4 blocks refine +-2 (motion units) around their 8x8 block's vector (same level)
+    if (fine) {  // 4x4 blocks refine +-four_radius (motion units) around their 8x8 block's vector
         struct { uint32_t off; int32_t w, h, bw, bh, pw, ph, radius, npred, bs, pscale, half_units; float gdc, act; int32_t temporal; float tpen; } pc{
-            loff[0], w, h, bw4, bh4, bw[0], bh[0], 2, NPRED + (temporal ? 1 : 0), 4, 1, 1, gdc, tune.act,
+            loff[0], w, h, bw4, bh4, bw[0], bh[0], tune.four_radius, NPRED + (temporal ? 1 : 0), 4, 1, 1, gdc, tune.act,
             temporal ? 1 : 0, tune.tpen};
         push(cmd, p_search4, ds_search4[a], &pc, sizeof(pc));
         vk.CmdDispatch(cmd, bw[0], bh[0], 1);  // a group per 8x8 block does its four 4x4 blocks
