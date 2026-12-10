@@ -339,6 +339,9 @@ def test_mvtools_retries_bad_blocks_on_the_main_vectors_only(monkeypatch: Any) -
     hold, main = analyse[:2], analyse[2:]
     assert not any("badsad" in kw or "badrange" in kw for kw in hold)
     assert all(kw["badsad"] == 1000 and kw["badrange"] == -24 for kw in main)
+    # SATD and lambda 2000 on the main vectors (measured there), not on the hold's
+    assert all(kw["dct"] == 5 and kw["lambda"] == 2000 for kw in main)
+    assert not any("dct" in kw or "lambda" in kw for kw in hold)
     # and at most MV_THREADS_MAX VapourSynth threads (memory-bound: more is slower)
     assert NS["core"].num_threads == NS["MV_THREADS_MAX"] == 8
 

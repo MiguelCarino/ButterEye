@@ -134,8 +134,11 @@ elif backend == 'mvtools':
     core.num_threads = min(core.num_threads, 8)
     # as template.vpy plays it: pel 2 up to 1080p, pel 1 above
     sup = core.mv.Super(clip, pel=1 if clip.width > 1920 or clip.height > 1080 else 2)
-    bv = core.mv.Analyse(sup, isb=True, blksize=16, overlap=4)
-    fv = core.mv.Analyse(sup, isb=False, blksize=16, overlap=4)
+    # as template.vpy plays it: the wider search with its retry, SATD, lambda 2000
+    search = dict(blksize=16, overlap=4, searchparam=4, badsad=1000, badrange=-24, dct=5)
+    search['lambda'] = 2000
+    bv = core.mv.Analyse(sup, isb=True, **search)
+    fv = core.mv.Analyse(sup, isb=False, **search)
     out = core.mv.FlowFPS(clip, sup, bv, fv, num=out_num, den=out_den)
 elif backend == 'mvgpu':
     load('mvgpu', 'libmvgpu.so')

@@ -66,6 +66,15 @@ Patch4:         buttereye-vs-rife-ncnn-amd-local-memory.patch
 # half the time). Bit-identical. Applied after ncnn is unpacked; not with
 # system_ncnn (%%autopatch -M 4).
 Patch5:         buttereye-vs-rife-ncnn-concat-pack4.patch
+# Interpolated frames came out 0.5/255 brighter than the source frames (the
+# output shader's rounding offset for 8-bit, kept on the float path): at 2x the
+# brightness alternated. Real footage +0.05 dB, drawn scenes +2.4-2.8 dB.
+# Both builds.
+Patch6:         buttereye-vs-rife-ncnn-output-offset.patch
+# The padding to a multiple of 32/64 mirrors the picture instead of being black
+# (1080 -> 1088 lines): real footage worst areas +0.002-0.003, whole-frame error
+# -0.3 to -0.7 %. Same speed. Both builds.
+Patch7:         buttereye-vs-rife-ncnn-mirror-padding.patch
 
 BuildRequires:  gcc-c++
 BuildRequires:  meson
@@ -92,11 +101,15 @@ through ncnn. Installed into ButterEye's private plugin directory
 cp -p %{SOURCE4} %{SOURCE5} %{SOURCE6} .
 %if %{with system_ncnn}
 %autopatch -p1 -M 4
+%patch -P6 -p1
+%patch -P7 -p1
 %else
 %patch -P1 -p1
 %patch -P2 -p1
 %patch -P3 -p1
 %patch -P4 -p1
+%patch -P6 -p1
+%patch -P7 -p1
 mkdir -p subprojects/ncnn/glslang
 tar -xzf %{SOURCE2} -C subprojects/ncnn --strip-components=1
 tar -xzf %{SOURCE3} -C subprojects/ncnn/glslang --strip-components=1

@@ -1,0 +1,40 @@
+ButterEye: interpolated frames without the +0.5/255 rounding offset.
+
+RIFE's output shader adds 0.5 after scaling to 0-255 (clip_eps), which is
+right for the 8-bit integer path, where the value is floored. This plugin
+uses the float path (use_int8_storage = false) and divides by 255 without
+flooring, so every interpolated frame came out 0.5/255 brighter in R, G and
+B, while frames copied from the source did not: at 2x the brightness
+alternated every frame. Measured on a Radeon RX 9070 XT with rife-v4.26 and
+rife-v4.22 lite: odd frames +0.499/255 on a real picture, +0.50-0.55/255 on
+flat colour. Removing it: on 169 real moments +0.05 dB, on the drawn scenes
++2.4 to +2.8 dB (a pan 57.6 -> 83.3 dB).
+
+--- a/RIFE/rife.cpp
++++ b/RIFE/rife.cpp
+@@ -1213,9 +1213,9 @@
+         const float* outB{ out.channel(2) };
+         for (auto y{ 0 }; y < h; y++) {
+             for (auto x{ 0 }; x < w; x++) {
+-                dstR[stride * y + x] = outR[w * y + x] * (1 / 255.0f);
+-                dstG[stride * y + x] = outG[w * y + x] * (1 / 255.0f);
+-                dstB[stride * y + x] = outB[w * y + x] * (1 / 255.0f);
++                dstR[stride * y + x] = (outR[w * y + x] - 0.5f) * (1 / 255.0f);
++                dstG[stride * y + x] = (outG[w * y + x] - 0.5f) * (1 / 255.0f);
++                dstB[stride * y + x] = (outB[w * y + x] - 0.5f) * (1 / 255.0f);
+             }
+         }
+     }
+@@ -1395,9 +1395,9 @@
+         const float* outB{ out.channel(2) };
+         for (auto y{ 0 }; y < h; y++) {
+             for (auto x{ 0 }; x < w; x++) {
+-                dstR[stride * y + x] = outR[w * y + x] * (1 / 255.0f);
+-                dstG[stride * y + x] = outG[w * y + x] * (1 / 255.0f);
+-                dstB[stride * y + x] = outB[w * y + x] * (1 / 255.0f);
++                dstR[stride * y + x] = (outR[w * y + x] - 0.5f) * (1 / 255.0f);
++                dstG[stride * y + x] = (outG[w * y + x] - 0.5f) * (1 / 255.0f);
++                dstB[stride * y + x] = (outB[w * y + x] - 0.5f) * (1 / 255.0f);
+             }
+         }
+     }

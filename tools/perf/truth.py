@@ -388,7 +388,8 @@ def engines(core: Any, vs: Any, args: argparse.Namespace) -> dict[str, Callable[
     def mvtools(clip: Any) -> Any:  # as ButterEye's script runs it
         _load(core, "mv", PLUGINS / "mvtools.so")
         sup = core.mv.Super(clip, pel=2)
-        search = dict(blksize=16, overlap=4, searchparam=4, badsad=1000, badrange=-24)
+        search = dict(blksize=16, overlap=4, searchparam=4, badsad=1000, badrange=-24, dct=5)
+        search["lambda"] = 2000
         bv = core.mv.Analyse(sup, isb=True, **search)
         fv = core.mv.Analyse(sup, isb=False, **search)
         return core.mv.FlowFPS(clip, sup, bv, fv, num=clip.fps_num * 2, den=clip.fps_den)

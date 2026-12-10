@@ -64,7 +64,11 @@ real Windows hardware, since its GPU teardown would then run while the DLL unloa
 Nor are the two RIFE speed patches, `plugins/buttereye-vs-rife-ncnn-amd-local-memory.patch`
 and `plugins/buttereye-vs-rife-ncnn-concat-pack4.patch`: both were measured on Linux
 (RADV, Radeon RX 9070 XT) only, bit-identical there; the Windows and macOS builds keep
-their own patch lists.
+their own patch lists. Neither are the two RIFE output fixes,
+`plugins/buttereye-vs-rife-ncnn-output-offset.patch` (interpolated frames 0.5/255 too
+bright) and `plugins/buttereye-vs-rife-ncnn-mirror-padding.patch` (mirrored, not black,
+padding): they change the picture on every GPU, so the Windows and macOS builds should
+take them next (measured in `docs/spikes/m1b.md`).
 
 The same chroot also builds, with `build-tools-in-chroot.sh`, the two Windows pieces
 the installer adds that Windows lacks, from pinned upstream releases (`windows/pins.sh`,

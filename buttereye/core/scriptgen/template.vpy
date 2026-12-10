@@ -1020,9 +1020,15 @@ def _mvtools(clip, cfg, target):
         # that match badly (badsad): +0.05-0.17 dB on every clip measured, at
         # the same cost. Not for a held drawing's in-betweens: on flat shading
         # the retry finds false matches (motion steps 0.01 -> 0.16 uneven)
+        # SATD for the match (dct 5) and a stronger pull towards the neighbours'
+        # vectors (lambda 2000), 2026-12-10: worst areas 0.189 -> 0.210 on 169
+        # real moments, 0.276 -> 0.303 on 99, whole-frame error 0.7-1.9 % lower,
+        # a fade 0.68 -> 0.99; the same speed at 1080p, ~10 % slower in BlockFPS
+        # at 4K (docs/spikes/m1b.md). Measured with the retry only
         search = dict(blksize=16, overlap=4, searchparam=4)
         if retry:
-            search.update(badsad=1000, badrange=-24)
+            search.update(badsad=1000, badrange=-24, dct=5)
+            search['lambda'] = 2000
         return (sup, core.mv.Analyse(sup, isb=True, **search),
                 core.mv.Analyse(sup, isb=False, **search))
 
