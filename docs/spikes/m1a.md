@@ -94,3 +94,143 @@ monitor; the in-between frames that differ most were also compared as stills:
 - In the frames that differ most, both versions are broken in the same fast shots. The
   new one is sometimes cleaner around the eyes and sometimes has a small hole elsewhere.
 - No new kind of artefact appeared.
+
+## Follow-up: the drawn scenes (2026-12-10)
+
+**Question.** Can mvgpu's settings lift the drawn scenes without costing real footage?
+The weakest scenes are:
+- `repeat`: −0.767. The fence comes out doubled.
+- `large`: 0.292. The strips the box covers and uncovers get a ghost of the box.
+- `small_fast`: 0.433. The same covered and uncovered strips at the object's edges.
+- `occlusion_both`: 0.754.
+
+**Answer.** No. Every setting that lifts a drawn scene raises the whole-frame error on
+the 169 real moments, so the defaults stay as they are.
+
+### Settings tried
+
+Every setting the engine reads from the environment was tried on the drawn scenes
+first. The ones that helped were then scored on the real set:
+
+| setting | real worst | real error | drawn mean | scene it helps |
+|---|---|---|---|---|
+| current | 0.1854 | 0 | 0.6606 | |
+| `MVGPU_UNI_T=0.04,0.03,0.4` | 0.1866 | +0.64 % | 0.6677 | small_fast 0.433 → 0.519 |
+| `MVGPU_UNI_T=0.04,0.025,0.4` | 0.1859 | +0.36 % | 0.6657 | small_fast → 0.494 |
+| `MVGPU_FAIL=0.08,0.25` | 0.1860 | +1.35 % | 0.6659 | small_fast → 0.497 |
+| `MVGPU_FAIL=0.06,0.18` | 0.1860 | +0.57 % | 0.6636 | small_fast → 0.469 |
+| `MVGPU_UNI_R=96` | 0.1847 | +0.28 % | 0.6650 | large 0.292 → 0.345 |
+| the three together | 0.1833 | +2.34 % | 0.6759 | |
+| `MVGPU_TRI=1 MVGPU_EDGE=1` | 0.1810 | +1.29 % | 0.6831 | small_fast → 0.664 |
+
+The drawn gain and the real cost grow together.
+
+These had no gain on the drawn scenes (drawn mean 0.6606 or lower), so they were not
+scored on the real set:
+- other occlusion ramps (`MVGPU_OCC`);
+- `MVGPU_SELM`, `MVGPU_ACT`, `MVGPU_UNI_LAND`;
+- turning off the pair-before candidate (`MVGPU_TEMPORAL=-1`);
+- a quarter-pixel step;
+- coarse windows.
+
+### Why `repeat` fails
+
+The fence moves 6 px between source frames with a period of 16 px:
+- A match at −10 px fits the fence as well as the true +6.
+- Both miss the background, which moves −2, by the same 8 px.
+
+So the block search cannot tell them apart. Patches of blocks take the −10 match, and
+the in-between frame shows the fence twice. A stronger preference for short vectors
+was tried: the search's length cost at 2, 4, 8, 15 and 30 times its 0.002. It hardly
+moved `repeat` (−0.767 → −0.761) and cost `thin` (0.990 → 0.783 at 30×) and PSNR, so it
+was not kept.
+
+### What would help
+
+Both failures need engine work, not settings:
+- For `large` and `small_fast`: take the covered and uncovered strips from the one
+  frame that shows them. The current three-frame rule does that but draws hard flecks
+  on real footage.
+- For `repeat`: break the tie with the neighbouring pairs' motion.
+
+### Memory
+
+`truth.py --set` holds every moment of a set in memory (about 11.5 GB for the 169). With
+the machine busy it was stopped by the memory guard. Scoring the set in three folders of
+linked moments, then merging, gave identical numbers.
+
+## The strip rule (`MVGPU_STRIP=1`, off), 2026-12-10
+
+**Question.** With two frames only, can a pixel beside a fast object tell a strip just
+uncovered (shown only by C) from one about to be covered (shown only by A)?
+
+**Answer.** On the drawn scenes, yes. On real footage, not reliably enough: the rule is
+kept, off, as a switch for comparisons.
+
+### How it works (`strip_decide` in `select.comp`)
+
+1. **The object's vector f was chosen at the pixel.** The background's vector b is
+   taken from blocks two or three motions behind or ahead, where b explains its own
+   place.
+2. **Uncovered test.** Behind the object, A's sample under b must be the object that
+   moved on: it matches C a whole motion further. If so, the pixel takes C with b.
+3. **Covered test.** Ahead of the object, C's sample must be the object that arrived:
+   it matches A a whole motion back. If so, the pixel takes A with b.
+4. **The background's vector b was chosen.** A faster vector found within its motion's
+   reach, in eight directions, is the object's, and the same tests apply.
+
+Guards:
+- Both motions must fail at the pixel itself. Beside a thin object, the patch reaches
+  into the object while the pixel shows plain backdrop.
+- The object must be the faster motion.
+- The winning test must beat the other by 4×.
+- The side is all or nothing.
+- `strip_agree` of the 4 pixels 4 px away must decide the same.
+
+Settings: `MVGPU_STRIP_T="gate,ratio,min,agree"`, default `0.04,0.2,2,3`.
+
+### Drawn scenes (agree 0)
+
+| scene | off | on |
+|---|---|---|
+| large | 0.292 | 0.323 |
+| small_fast | 0.433 | 0.507 |
+| mean of 12 | 0.6606 | 0.6693 |
+| PSNR | 49.90 | 50.04 |
+
+No drawn scene got worse. With 3 of 4 neighbours required: mean 0.6662.
+
+### Real moments (169, agree 0)
+
+| gate, ratio | worst | error | better | worse |
+|---|---|---|---|---|
+| off | 0.1854 | 0 | | |
+| 0.02, 0.5 | 0.1705 | +3.9 % | 7 | 57 |
+| 0.04, 0.2 | 0.1802 | +1.8 % | 3 | 24 |
+| 0.06, 0.2 | 0.1825 | +1.7 % | 6 | 17 |
+
+### Why it fails on real footage
+
+The moments it hurts most are fast, motion-blurred hands and bows (a violinist), and
+slow edges under a still title. There the vectors are already broken, and the tests
+hold by chance at scattered pixels.
+
+The checks that did not cure this:
+- **Neighbour agreement** halves the harm on the worst moment, but it still hurts more
+  pixels than it helps (5,230 against 1,083). Neighbouring pixels' patches overlap,
+  so they agree whether right or wrong.
+- **A minimum relative motion** removes nothing that matters: the bad cases are fast.
+
+Two frames do not carry enough to tell a strip from a chance match. The next step is
+evidence from the pairs before and after, as the three-frame rule uses. That rule
+failed for a different reason: it drew hard-edged flecks.
+
+### With the rule off
+
+The output is the same as without it:
+- the drawn scores are identical;
+- the real-clip output is byte-identical;
+- 4K speed is the same.
+
+The drawn pan clip's checksum differs from run to run with or without this change.
+mvgpu is not repeatable on it, which is the known flaky hold-fill test.

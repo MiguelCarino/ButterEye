@@ -113,6 +113,15 @@ struct Tuning {
     // MVGPU_EDGE_T="thr,act"
     bool edge = false;
     float edge_thr = 0.02f, edge_act = 0.03f;
+    // MVGPU_STRIP=1: the strips beside an object that moved further than its rim
+    // are taken from the frame that shows them (select.comp), where the object's
+    // vector leaves more than strip_gate a pixel over a patch and a test of the
+    // background's vector is under strip_ratio of that, and the object moves at
+    // least strip_min px (half-vector) against the background, and strip_agree of
+    // the 4 pixels around agree; MVGPU_STRIP_T="gate,ratio,min,agree"
+    bool strip = false;
+    float strip_gate = 0.04f, strip_ratio = 0.2f, strip_min = 2.0f;
+    int strip_agree = 3;
     // MVGPU_UNI=0: without them (for comparisons). The window is +-uni_radius px
     // of motion; a block is searched when the frames differ there by uni_flag a
     // pixel under the in-between vector, and found when a place matches within

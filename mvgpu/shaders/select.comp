@@ -22,6 +22,7 @@ layout(std430, binding = 8) readonly buffer VN { vec2 vafter[]; };
 layout(push_constant) uniform P {
     int w, h, bw, bh; float t, lambda; int smooth_vec, bs; float margin, gdc;
     int tri, edge; float gdp, gdn, tri_gate, tri_thr, tri_ratio, tri_pre, tri_bad, edge_thr, edge_act, tri_fine, tri_reach;
+    int strip; float strip_gate, strip_ratio, strip_min; int strip_agree;
 } p;
 // The brightness difference (gdc) from binding 9 instead of the push constant when
 // GDC_FROM_BUFFER (constant 2): the present layer measures it on the GPU. Off, as in
@@ -60,6 +61,117 @@ float pair_err(vec2 here, vec2 v) {
         e += abs(bil(true, q - 2.0 * p.t * v) - bil(false, q + 2.0 * (1.0 - p.t) * v) - GDC);
     }
     return e / 5.0;
+}
+// The strips beside a moving object (MVGPU_STRIP=1): the side (1 C, -1 A, 0 none)
+// the pixel at `at` takes, holding the vector v that leaves perr a pixel there,
+// and the vector it takes with it.
+// Two frames, the strips beside a moving object (MVGPU_STRIP=1). Where an
+// object moved further than its own rim, the strip it uncovered (behind it)
+// and the strip it is about to cover (ahead of it) are in one frame only.
+// No vector makes A and C agree there; the object's own vector, carried over
+// the strip, matches background with background from the wrong places and
+// draws a ghost of both. The background's vector is found a motion's length
+// away along the motion (behind the object or ahead of it). Under it, A's
+// sample at a strip just uncovered is the object that moved on, so it
+// matches C a whole motion further on; at a strip about to be covered, C's
+// sample is the object that arrived, and matches A a whole motion back.
+// Over a patch, where the object's vector leaves the frames disagreeing and
+// one of those tests holds clearly (and not the other), the pixel takes the
+// background's vector from the frame that shows it.
+// Both motions must fail at the pixel itself, not only over the patch: beside
+// a thin object on a flat backdrop the patch reaches into the object, while
+// at the pixel either vector shows the backdrop.
+float strip_decide(vec2 at, vec2 v, float perr, out vec2 vout) {
+    vout = v;
+    if (perr <= p.strip_gate) return 0.0;
+    if (dot(v, v) > 4.0) {
+    vec2 f = v;
+    float ef = 0.0;
+    for (int j = -2; j <= 2; ++j)
+        for (int i = -2; i <= 2; ++i) {
+            vec2 q = at + 2.0 * vec2(i, j);
+            ef += abs(bil(true, q - 2.0 * p.t * f) - bil(false, q + 2.0 * (1.0 - p.t) * f) - GDC);
+        }
+    ef /= 25.0;
+    if (ef > p.strip_gate) {
+        float wbest = 0.0, sbest = 0.0;
+        vec2 vbest = f;
+        for (int c = 0; c < 4; ++c) {
+            // behind and ahead, two and three motions' lengths away; a vector
+            // counts only wat it explains its own place (near a moving
+            // object the background's blocks also hold chance vectors)
+            vec2 src = at + float(c < 2 ? 2 : 3) * ((c & 1) == 0 ? -1.0 : 1.0) * f;
+            vec2 blk = clamp(src / float(p.bs), vec2(0.0), vec2(p.bw - 1, p.bh - 1));
+            vec2 b = vec[int(blk.y) * p.bw + int(blk.x)];
+            // the same motion, or too little apart to leave a strip that two
+            // frames can tell from a chance match
+            if (length(b - f) < p.strip_min) continue;
+            // the object is the faster motion: at a background pixel holding a
+            // small chance vector, the object's own vector is no background
+            if (dot(b, b) >= dot(f, f)) continue;
+            if (pair_err(clamp(src, vec2(0.0), vec2(p.w - 1, p.h - 1)), b) > 0.5 * p.strip_gate) continue;
+            if (pair_err(at, b) <= p.strip_gate) continue;  // the background explains it
+            float eu = 0.0, ec = 0.0;
+            for (int j = -2; j <= 2; ++j)
+                for (int i = -2; i <= 2; ++i) {
+                    vec2 q = at + 2.0 * vec2(i, j);
+                    vec2 pa = q - 2.0 * p.t * b, pc = q + 2.0 * (1.0 - p.t) * b;
+                    eu += abs(bil(true, pa) - bil(false, pa + 2.0 * f) - GDC);
+                    ec += abs(bil(true, pc - 2.0 * f) - bil(false, pc) - GDC);
+                }
+            eu /= 25.0; ec /= 25.0;
+            // as far as the test holds against the object's own vector, less
+            // as far as the opposite test holds too
+            float r = p.strip_ratio;
+            float wu = smoothstep(r, 0.5 * r, eu / ef), wc = smoothstep(r, 0.5 * r, ec / ef);
+            // what is behind the object was uncovered, what is ahead is about
+            // to be covered: a vector from behind can only show C, from ahead A
+            if ((c & 1) == 0) wc = 0.0; else wu = 0.0;
+            float w = abs(wu - wc);
+            // and decisively: on a smooth background both tests half-hold
+            // near the strip's ends, the backdrop matching itself a little off
+            if (4.0 * min(eu, ec) > max(eu, ec)) w = 0.0;
+            if (w > wbest) { wbest = w; sbest = wu > wc ? 1.0 : -1.0; vbest = b; }
+        }
+        // all or nothing, as with three frames: the blend under the
+        // background's vector is the ghost itself
+        if (wbest > 0.5) { vout = vbest; return sbest; }
+    }
+    }
+    // The same strips where the pixel holds the background's vector already, and
+    // the frame that also has the object puts a ghost of it here: a faster vector
+    // nearby (up to a motion's length away, in eight directions) that fails here
+    // too is the object's. Behind it (the object moved away from here) the strip
+    // was uncovered and C shows it; ahead of it, A does, until it is covered.
+    vec2 b = v;
+    float wbest = 0.0, sbest = 0.0;
+    const vec2 dirs[8] = vec2[8](vec2(1, 0), vec2(-1, 0), vec2(0, 1), vec2(0, -1),
+                                 vec2(0.7071, 0.7071), vec2(-0.7071, 0.7071), vec2(0.7071, -0.7071), vec2(-0.7071, -0.7071));
+    for (int d = 0; d < 8; ++d)
+        for (int r = 1; r <= 4; ++r) {
+            vec2 src = at + dirs[d] * (8.0 * float(r) + (r == 4 ? 16.0 : 0.0));
+            vec2 blk = clamp(src / float(p.bs), vec2(0.0), vec2(p.bw - 1, p.bh - 1));
+            vec2 f = vec[int(blk.y) * p.bw + int(blk.x)];
+            if (dot(f, f) <= max(dot(b, b), 4.0) || length(b - f) < p.strip_min) continue;
+            // no further than the object's motion relative to the background
+            if (8.0 * float(r) + (r == 4 ? 16.0 : 0.0) > 2.0 * length(f - b) + 8.0) continue;
+            if (pair_err(clamp(src, vec2(0.0), vec2(p.w - 1, p.h - 1)), f) > 0.5 * p.strip_gate) continue;
+            if (pair_err(at, f) <= p.strip_gate) continue;  // the object explains it
+            bool behind = dot(dirs[d], f - b) > 0.0;  // the object is ahead of this pixel
+            float e = 0.0;
+            for (int j = -2; j <= 2; ++j)
+                for (int i = -2; i <= 2; ++i) {
+                    vec2 q = at + 2.0 * vec2(i, j);
+                    vec2 pa = q - 2.0 * p.t * b, pc = q + 2.0 * (1.0 - p.t) * b;
+                    e += behind ? abs(bil(true, pa) - bil(false, pa + 2.0 * f) - GDC)
+                                : abs(bil(true, pc - 2.0 * f) - bil(false, pc) - GDC);
+                }
+            e /= 25.0;
+            float w = smoothstep(p.strip_ratio, 0.5 * p.strip_ratio, e / perr);
+            if (w > wbest) { wbest = w; sbest = behind ? 1.0 : -1.0; }
+        }
+    if (wbest > 0.5) { vout = v; return sbest; }
+    return 0.0;
 }
 void main() {
     int x = int(gl_GlobalInvocationID.x), y = int(gl_GlobalInvocationID.y);
@@ -140,6 +252,22 @@ void main() {
                     lo = min(lo, s); hi = max(hi, s);
                 }
             if (hi - lo > p.edge_act) { bestv = ev; best_err = eb; }
+        }
+    }
+    // A side is taken only where the pixels around it (4 px away) mostly come to
+    // the same decision: a strip is a band, and on real footage the tests hold
+    // by chance at scattered pixels of fast, blurred motion, drawing flecks.
+    if (p.strip != 0 && side == 0.0) {
+        vec2 v0;
+        float s0 = strip_decide(here, bestv, best_err, v0);
+        if (s0 != 0.0) {
+            int agree = 0;
+            const vec2 nb4[4] = vec2[4](vec2(4, 0), vec2(-4, 0), vec2(0, 4), vec2(0, -4));
+            for (int k = 0; k < 4; ++k) {
+                vec2 q = clamp(here + nb4[k], vec2(0.0), vec2(p.w - 1, p.h - 1)), vk;
+                if (strip_decide(q, bestv, pair_err(q, bestv), vk) == s0) ++agree;
+            }
+            if (agree >= p.strip_agree) { bestv = v0; side = s0; }
         }
     }
     // Three frames. What is covered or uncovered between A and C is in one of

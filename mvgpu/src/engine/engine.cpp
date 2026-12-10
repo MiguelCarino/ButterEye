@@ -50,6 +50,8 @@ Tuning Tuning::from_env() {
     if (const char* tt = std::getenv("MVGPU_TRI_T"))
         std::sscanf(tt, "%f,%f,%f,%f,%f,%f,%f", &t.tri_gate, &t.tri_thr, &t.tri_ratio, &t.tri_pre, &t.tri_bad,
                     &t.tri_fine, &t.tri_reach);
+    t.strip = env_is("MVGPU_STRIP", "1");
+    if (const char* st = std::getenv("MVGPU_STRIP_T")) std::sscanf(st, "%f,%f,%f,%d", &t.strip_gate, &t.strip_ratio, &t.strip_min, &t.strip_agree);
     if (const char* et = std::getenv("MVGPU_EDGE_T")) std::sscanf(et, "%f,%f", &t.edge_thr, &t.edge_act);
     return t;
 }
@@ -314,7 +316,7 @@ void Engine::init() {
     p_subpel = pipeline(subpel_spv, sizeof(subpel_spv), 4, 32, 0, 1, G);
     p_uni = pipeline(uni_spv, sizeof(uni_spv), 4, 56, 0, 1, G);
     p_proj = pipeline(proj_spv, sizeof(proj_spv), 7, 52, 0, 1, G);
-    p_select = pipeline(select_spv, sizeof(select_spv), 9, 92, 0, 1, G);
+    p_select = pipeline(select_spv, sizeof(select_spv), 9, 112, 0, 1, G);
     p_render = pipeline(render_spv, sizeof(render_spv), 4, 48);
     p_pack = pipeline(pack_spv, sizeof(pack_spv), 2, 20);
     if (gdc_buf) p_mean = pipeline(mean_spv, sizeof(mean_spv), 4, 32);
@@ -537,10 +539,12 @@ void Engine::record_select(VkCommandBuffer cmd, int a, float t, bool has_prev, b
     struct {
         int32_t w, h, bw, bh; float t, lambda; int32_t smooth, bs; float margin, gdc;
         int32_t tri, edge; float gdp, gdn, tri_gate, tri_thr, tri_ratio, tri_pre, tri_bad, edge_thr, edge_act, tri_fine, tri_reach;
+        int32_t strip; float strip_gate, strip_ratio, strip_min; int32_t strip_agree;
     } sc{w, h, u.fine ? bw4 : bw[0], u.fine ? bh4 : bh[0], t, 0.05f, u.select_vectors ? 0 : 1, u.fine ? 4 : BLOCK,
          u.sel_margin, gdc, u.tri ? (has_prev ? 1 : 0) | (has_next ? 2 : 0) | u.tri_dbg : 0, u.edge ? 1 : 0,
          smean[a] - smean[(a + SLOTS - 1) % SLOTS], smean[c] - smean[(a + 2) % SLOTS], u.tri_gate, u.tri_thr,
-         u.tri_ratio, u.tri_pre, u.tri_bad, u.edge_thr, u.edge_act, u.tri_fine, u.tri_reach};
+         u.tri_ratio, u.tri_pre, u.tri_bad, u.edge_thr, u.edge_act, u.tri_fine, u.tri_reach,
+         u.strip ? 1 : 0, u.strip_gate, u.strip_ratio, u.strip_min, u.strip_agree};
     push(cmd, p_select, ds_select[a], &sc, sizeof(sc));
     vk.CmdDispatch(cmd, (w + 15) / 16, (h + 15) / 16, 1);
     barrier(cmd);
