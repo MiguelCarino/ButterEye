@@ -35,6 +35,13 @@ CHROMA_LOCS = ('left', 'center', 'top_left', 'top', 'bottom_left', 'bottom')
 #: the profile default scene threshold (profiles/defaults.py), for what needs
 #: cuts even when the core sends none: MVTools, and hold fill on every engine
 DEFAULT_SC_THRESHOLD = 0.12
+# MVTools: at most this many VapourSynth threads. Its work is memory-bound, and
+# one thread per CPU thread (VapourSynth's default) made it slower: Ryzen 9 5900X
+# (12 cores, 24 threads), FlowFPS 2x, vspipe 1080p 100 -> 134 fps at 8 threads,
+# 6 / 10 / 12 / 16 / 24 all slower; inside mpv (16 frames in flight) 1080p
+# 104 -> 114, 1440p 68 -> 72, 2160p 30 -> 36 fps. Same output frames. Measured on
+# that CPU only (2026-12-09); a cap, so smaller CPUs keep one thread per CPU thread
+MV_THREADS_MAX = 8
 
 
 def _settings():
@@ -998,6 +1005,7 @@ def _rife_trt(clip, cfg, props, target):
 
 def _mvtools(clip, cfg, target):
     _load('mv', 'mvtools.so')
+    core.num_threads = min(core.num_threads, MV_THREADS_MAX)
     # pel 2 (half-pixel vectors) up to 1080p: at pel 1 a pan of 1 px per frame
     # comes out as exact repeats (judder) and 3 px as uneven steps. Above 1080p
     # pel 1, where a pixel is small and pel 2 costs ~1.35x the CPU. Offline

@@ -320,6 +320,7 @@ def test_mvtools_retries_bad_blocks_on_the_main_vectors_only(monkeypatch: Any) -
 
     class _Core:
         mv, std = _Ns("mv"), _Ns("std")
+        num_threads = 24  # one per CPU thread, VapourSynth's default
 
     def prepare(clip: Any, cfg: Any, threshold: Any, pairs: Any, still: bool) -> Any:
         pairs(clip, 2)  # the hold-fill's in-betweens
@@ -338,6 +339,8 @@ def test_mvtools_retries_bad_blocks_on_the_main_vectors_only(monkeypatch: Any) -
     hold, main = analyse[:2], analyse[2:]
     assert not any("badsad" in kw or "badrange" in kw for kw in hold)
     assert all(kw["badsad"] == 1000 and kw["badrange"] == -24 for kw in main)
+    # and at most MV_THREADS_MAX VapourSynth threads (memory-bound: more is slower)
+    assert NS["core"].num_threads == NS["MV_THREADS_MAX"] == 8
 
 
 # ---- the end of the video in mpv ------------------------------------------------

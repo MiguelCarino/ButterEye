@@ -130,6 +130,8 @@ if backend == 'rife':
                               dither_type='none' if clip.format.bits_per_sample > 8 else 'ordered')
 elif backend == 'mvtools':
     load('mv', 'mvtools.so')
+    # as template.vpy plays it: at most 8 VapourSynth threads (MV_THREADS_MAX there)
+    core.num_threads = min(core.num_threads, 8)
     # as template.vpy plays it: pel 2 up to 1080p, pel 1 above
     sup = core.mv.Super(clip, pel=1 if clip.width > 1920 or clip.height > 1080 else 2)
     bv = core.mv.Analyse(sup, isb=True, blksize=16, overlap=4)
