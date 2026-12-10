@@ -122,6 +122,11 @@ struct Tuning {
     bool strip = false;
     float strip_gate = 0.04f, strip_ratio = 0.2f, strip_min = 2.0f;
     int strip_agree = 3;
+    // MVGPU_STRIP_NB=thr (0: off): a strip is taken only where the frame beyond
+    // confirms it: what was uncovered goes on with the background's motion into
+    // the frame after C, what is about to be covered came with it from the frame
+    // before A, within thr a pixel over the patch (and half the object's error)
+    float strip_nb = 0.0f;
     // MVGPU_UNI=0: without them (for comparisons). The window is +-uni_radius px
     // of motion; a block is searched when the frames differ there by uni_flag a
     // pixel under the in-between vector, and found when a place matches within
@@ -148,11 +153,14 @@ struct Tuning {
     // about as well: SAD within med_rel of the block's own plus med_abs a pixel
     bool checked_median = true;
     float med_rel = 0.5f, med_abs = 0.008f;
-    // The vectors of the pair before are tried as a candidate (0, as shipped:
-    // a little better on real footage, docs/spikes/m0t.md). A cost for leaving
-    // them, a pixel of the block for each pixel of difference up to 2
-    // (MVGPU_TEMPORAL=0.002), lost quality; negative turns them off
-    float tpen = 0.0f;
+    // MVGPU_TEMPORAL=0: the vectors of the pair before are tried as a candidate;
+    // x > 0 also charges x a pixel of the block for each pixel of difference from
+    // them, up to 2 (0.002 lost quality). Off (negative), 2026-12-10: they are
+    // there only when the pair before happened to be searched just before, so
+    // with frames requested in parallel (vspipe, mpv) the output changed from run
+    // to run; and without them, whole-frame error on real footage is 0.3-1.6 %
+    // lower (worst areas 0.002 lower, docs/spikes/m1a.md)
+    float tpen = -1.0f;
     // the credit a match gets for the detail in what matched (search.comp), as a
     // share of the patches' deviation; MVGPU_ACT overrides (tuning, 0 = off)
     float act = 0.5f;

@@ -234,3 +234,133 @@ The output is the same as without it:
 
 The drawn pan clip's checksum differs from run to run with or without this change.
 mvgpu is not repeatable on it, which is the known flaky hold-fill test.
+
+## The strip rule checked against the neighbouring pairs (`MVGPU_STRIP_NB`), 2026-12-10
+
+**Question.** Can the frames before and after the pair confirm the strip rule's
+decisions, so that it stops drawing flecks on real footage?
+
+**Answer.** Yes. Confirmed this way, the rule costs real footage nothing and keeps its
+drawn gains. It also costs 8–19 % of mvgpu's speed, so it stays off.
+
+### How the check works (`strip_confirm` in `select.comp`)
+
+The check moves the strip's own background with the background's motion b, not with
+the neighbouring pair's vectors. Any well-tracked pixel matches its own pair's vectors,
+so that would prove nothing:
+- **A strip just uncovered** must go on into the frame after C under b.
+- **A strip about to be covered** must have come from the frame before A under b.
+
+Over the 5×5 patch, the match must be within `MVGPU_STRIP_NB` a pixel, and under half
+the object's own error. Where that frame is missing (a cut, the clip's ends), the
+rule takes no side.
+
+### Measuring it fairly
+
+With the check on, the plugin requests the frames around the pair, as the three-frame
+rule does. It then searches the pair before the scored one first. That pair's vectors
+become a search candidate for the scored pair, which happens anyway in sequential
+playback.
+
+`truth.py` scores each moment on its own, so a plain "off" run lacks that candidate.
+The baseline below is therefore the same frames with a check that never passes
+(`MVGPU_STRIP_NB=1e-9`). Compared with plain "off", the rule seemed to raise the
+seven-frame error by 1.6 %, but that difference came from the extra candidate.
+
+### Results
+
+`MVGPU_STRIP=1 MVGPU_STRIP_T=0.04,0.2,2,0`:
+
+| set | check | worst | error | better | worse |
+|---|---|---|---|---|---|
+| 99 seven-frame | never passes | 0.2531 | 0 | | |
+| 99 seven-frame | none (two frames) | 0.2488 | +2.7 %* | 3 | 19 |
+| 99 seven-frame | `MVGPU_STRIP_NB=0.02` | 0.2532 | +0.01 % | 2 | 2 |
+| 169 real | never passes | 0.1854 | 0 | | |
+| 169 real | `MVGPU_STRIP_NB=0.02` | 0.1853 | +0.03 % | 0 | 0 |
+
+\* The two-frame row is against plain off; the rule needs no extra frames without the
+check.
+
+Drawn scenes with `MVGPU_STRIP_NB=0.02`:
+- `large`: 0.292 → 0.319.
+- `small_fast`: 0.433 → 0.507.
+- The 12 scenes' mean: 0.6606 → 0.6690, none worse.
+
+The looser `0.02,0.5` with the check reaches 0.6752 on the drawn scenes, but +0.5 % on
+the seven-frame set.
+
+### Speed
+
+vspipe, 2×, real clip, best of three:
+
+| size | off | frames only | with the check |
+|---|---|---|---|
+| 1920×1080 | 437 fps | 417 fps | 401 fps |
+| 3840×2160 | 144 fps | 138 fps | 116 fps |
+
+The rule also makes the plugin read one source frame further ahead.
+
+### Why it stays off
+
+The gain is on drawn scenes, in fast motion over plain backgrounds. On real footage,
+playback is no better and no worse, and it costs a fifth of the 4K speed. Turn it on
+with `MVGPU_STRIP=1 MVGPU_STRIP_NB=0.02` to compare.
+
+## Run-to-run variation: the pair before's vectors (2026-12-10)
+
+**Question.** Why does mvgpu give different output for the same input from one run to
+the next? `test_hold_fill_changes_nothing_without_held_drawings[mvgpu]` compares two
+runs bit for bit and was flaky. Measured: 2 failures in 15 runs.
+
+**Answer.** It was not a GPU race; it was the order of work.
+
+### The cause
+
+The block search tried the vectors of the pair before as a candidate (`MVGPU_TEMPORAL=0`,
+the default since m0t). But those vectors are there only when the pair before happens to
+be the last one searched:
+- vspipe and mpv request several frames at once;
+- which pair is searched first changes from run to run;
+- so each pair got the candidate or not by chance.
+
+### How it was found
+
+48 frames at 1080p, 2×, through vspipe:
+
+| | pan | real clip |
+|---|---|---|
+| parallel requests (default) | 6 runs, 6 different outputs | 4 of 8 runs differ |
+| one request at a time (`vspipe -r 1`) | 6 runs, one output | |
+| subgroup search off | 6 runs, 6 different outputs | |
+| `MVGPU_TEMPORAL=-1` | 6 runs, one output | 6 runs, one output |
+
+### Why not keep it, made deterministic
+
+Each pair's vectors would then depend on the pair before, which depends on the pair
+before that. Only a second search of every pair, without the candidate, would break that
+chain, at about twice the search cost.
+
+It is not worth that. m0t had already found no gain from it on real footage, though the
+engine's default had stayed on. Without it:
+
+| set | worst | error | flicker |
+|---|---|---|---|
+| 169 real | 0.1854 → 0.1833 | −0.3 % | 46.85 → 46.75 |
+| 99 seven-frame | 0.2531 → 0.2524 | −1.6 % | – |
+| drawn scenes | 0.6606 → 0.6583 (mostly the fence and grain scenes) | | |
+
+So the candidate is now off by default (`tpen = -1`); `MVGPU_TEMPORAL=0` turns it on for
+comparisons.
+
+### Checks
+
+- **Repeat runs.** 20 runs gave one output each on the pan and the real clip. 8 runs
+  with the strip rule and its check on also gave one output. Parallel requests now give
+  exactly what one request at a time gives.
+- **The flaky test.** 40 of 40 runs passed, with the installed plugin and
+  `MVGPU_TEMPORAL=-1`, which is what the new default does. Without it, 2 of 15 failed,
+  on the bit-for-bit comparison.
+- **Speed.** vspipe, real clip, best of three: 1080p 447 → 453 fps, 4K 162 → 161 fps,
+  within noise.
+- **engine-check** passes at 320×184 and 3840×2160.

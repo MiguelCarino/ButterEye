@@ -22,7 +22,7 @@ layout(std430, binding = 8) readonly buffer VN { vec2 vafter[]; };
 layout(push_constant) uniform P {
     int w, h, bw, bh; float t, lambda; int smooth_vec, bs; float margin, gdc;
     int tri, edge; float gdp, gdn, tri_gate, tri_thr, tri_ratio, tri_pre, tri_bad, edge_thr, edge_act, tri_fine, tri_reach;
-    int strip; float strip_gate, strip_ratio, strip_min; int strip_agree;
+    int strip; float strip_gate, strip_ratio, strip_min; int strip_agree; float strip_nb;
 } p;
 // The brightness difference (gdc) from binding 9 instead of the push constant when
 // GDC_FROM_BUFFER (constant 2): the present layer measures it on the GPU. Off, as in
@@ -61,6 +61,30 @@ float pair_err(vec2 here, vec2 v) {
         e += abs(bil(true, q - 2.0 * p.t * v) - bil(false, q + 2.0 * (1.0 - p.t) * v) - GDC);
     }
     return e / 5.0;
+}
+// The strip rule's check against the frames beyond the pair (p.strip bit 1: the
+// frame before A is there, bit 2: the frame after C). A strip just uncovered is
+// background that goes on into the frame after C with the background's motion b;
+// one about to be covered came with it from the frame before A. An object or a
+// blur the tests matched by chance does not move with the background there.
+bool strip_confirm(vec2 at, float s, vec2 b, float ef) {
+    if (p.strip_nb <= 0.0) return true;
+    bool next = s > 0.0;
+    if ((p.strip & (next ? 4 : 2)) == 0) return false;  // that frame is not there
+    float e = 0.0;
+    for (int j = -2; j <= 2; ++j)
+        for (int i = -2; i <= 2; ++i) {
+            vec2 q = at + 2.0 * vec2(i, j);
+            if (next) {
+                vec2 pc = q + 2.0 * (1.0 - p.t) * b;
+                e += abs(bilf(1, pc) - bilf(3, pc + 2.0 * b) - GDN);
+            } else {
+                vec2 pa = q - 2.0 * p.t * b;
+                e += abs(bilf(0, pa) - bilf(2, pa - 2.0 * b) - GDP);
+            }
+        }
+    e /= 25.0;
+    return e < p.strip_nb && e < 0.5 * ef;
 }
 // The strips beside a moving object (MVGPU_STRIP=1): the side (1 C, -1 A, 0 none)
 // the pixel at `at` takes, holding the vector v that leaves perr a pixel there,
@@ -135,7 +159,7 @@ float strip_decide(vec2 at, vec2 v, float perr, out vec2 vout) {
         }
         // all or nothing, as with three frames: the blend under the
         // background's vector is the ghost itself
-        if (wbest > 0.5) { vout = vbest; return sbest; }
+        if (wbest > 0.5 && strip_confirm(at, sbest, vbest, ef)) { vout = vbest; return sbest; }
     }
     }
     // The same strips where the pixel holds the background's vector already, and
@@ -170,7 +194,7 @@ float strip_decide(vec2 at, vec2 v, float perr, out vec2 vout) {
             float w = smoothstep(p.strip_ratio, 0.5 * p.strip_ratio, e / perr);
             if (w > wbest) { wbest = w; sbest = behind ? 1.0 : -1.0; }
         }
-    if (wbest > 0.5) { vout = v; return sbest; }
+    if (wbest > 0.5 && strip_confirm(at, sbest, v, perr)) { vout = v; return sbest; }
     return 0.0;
 }
 void main() {

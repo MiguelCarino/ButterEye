@@ -66,7 +66,7 @@ smooth = core.mvgpu.Interpolate(clip, fps_num=120, fps_den=1[, device=0])
   full size too), `MVGPU_OCC=lo,hi` (the mismatch ramp, default `0.12,0.36`; `9,10` turns it
   off), `MVGPU_ACT=x` (the credit for detail, default `0.5`; `0` turns it off),
   `MVGPU_FAIL=lo,hi` (the area mismatch where a frame fades to the plain blend, default
-  `0.05,0.15`), `MVGPU_TEMPORAL=-1` (no candidate from the pair before), `MVGPU_STRIP=1` (the strips beside a fast object taken from the frame that shows them, two frames only: better on the drawn scenes, worse on real footage, `docs/spikes/m1a.md`), `MVGPU_EDGE=1` (a found object's
+  `0.05,0.15`), `MVGPU_TEMPORAL=0` (the pair before's vectors as a candidate: off by default, since they made the output depend on the order frames were requested in), `MVGPU_STRIP=1` (the strips beside a fast object taken from the frame that shows them, two frames only: better on the drawn scenes, worse on real footage; with `MVGPU_STRIP_NB=0.02` checked against the frames before and after: level on real footage, 8–19 % slower, `docs/spikes/m1a.md`), `MVGPU_EDGE=1` (a found object's
   vector offered to the pixels around its blocks: off, it completes a wrongly matched bar),
   `MVGPU_SHOW=1|2|3` (draws the side taken, the mismatch or the vector's length instead of
   the picture). `tools/perf/truth.py --mvgpu build/libmvgpu.so` scores a build against

@@ -93,7 +93,9 @@ mvgpu::VkFns fill_from_loader() {
 class Gpu {
 public:
     // whether the frames around the pair are wanted (MVGPU_TRI=1)
-    bool three_frames() const { return tuning.tri; }
+    // the frames before and after the pair: for the three-frame rule, or for the
+    // strip rule's check against them
+    bool three_frames() const { return tuning.tri || (tuning.strip && tuning.strip_nb > 0.0f); }
     Gpu(int w, int h, int bits, int device);
     ~Gpu();
     Gpu(const Gpu&) = delete;
