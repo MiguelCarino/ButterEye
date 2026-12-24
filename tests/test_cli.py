@@ -219,3 +219,14 @@ def test_render_depth_choice(tmp_path: Path) -> None:
     assert "-bit). Ctrl+C cancels." in out
     code, _, _ = run("render", str(src), "--depth", "16")
     assert code == cli.EXIT_USAGE
+
+
+def test_doctor_report(tmp_path: Path) -> None:
+    dest = tmp_path / "r.tar.gz"
+    code, out, _ = run("doctor", "--report", str(dest))
+    assert code == cli.EXIT_OK and "Nothing was sent" in out
+    code, out, _ = run("doctor", "--report", str(dest), "--json", "--include-names")
+    assert code == cli.EXIT_OK and doc(out)["data"] == {"path": str(dest), "redacted": False}
+    dest.write_text("mine")
+    code, _, err = run("doctor", "--report", str(dest))
+    assert code == cli.EXIT_USAGE and "BE-4008" in err and dest.read_text() == "mine"

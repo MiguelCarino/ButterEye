@@ -2146,7 +2146,9 @@ class SimpleWindow(QMainWindow):
         clip = QGuiApplication.clipboard()
         if clip is not None:
             clip.setText(text)
-        self.set_status("ok", self.tr("Log for {name} copied.").format(name=name))
+        self.set_status("ok", self.tr(
+            "Log for {name} copied, without file names."
+        ).format(name=name))
 
     def _log_not_copied(self, name: str, exc: BaseException) -> None:
         self.set_status("degraded", self.tr("Couldn't copy the log for {name}.").format(name=name))

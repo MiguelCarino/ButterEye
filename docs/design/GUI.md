@@ -1236,7 +1236,8 @@ class ButterEye:
     async def step_down(self, sid: SessionId) -> SessionSnapshot: ...       # §5.3 step 5
     async def remove_orphan_filter(self, cid: CandidateId) -> None: ...
     async def sessions(self) -> tuple[SessionSnapshot, ...]: ...
-    async def session_log(self, sid: SessionId) -> str: ...              # per-file log to copy (§12.1.1)
+    async def redact_text(self, text: str) -> str: ...                    # no file names or home paths (SCOPE §2)
+    async def session_log(self, sid: SessionId, *, redact: bool = True) -> str: ...  # per-file log to copy (§12.1.1)
     async def recent_sessions(self) -> tuple[SessionSnapshot, ...]: ...  # ended players, newest first (More logs)
 
     # bench (F14)                                                                 Feature.BENCH
@@ -1250,7 +1251,7 @@ class ButterEye:
     async def render_jobs(self) -> tuple[RenderJobState, ...]: ...
     async def render_move(self, job: JobId, delta: int) -> None: ...        # queued jobs only
     async def render_cancel(self, job: JobId) -> None: ...
-    async def job_log(self, job: JobId) -> str: ...                         # per-file log to copy (§12.1.1)
+    async def job_log(self, job: JobId, *, redact: bool = True) -> str: ...  # per-file log to copy (§12.1.1)
     async def render_forget(self, job: JobId) -> None: ...                  # finished/failed/cancelled only
     async def stale_jobs(self) -> tuple[StaleJob, ...]: ...
     async def stale_job_stop(self, job: JobId) -> None: ...                 # SIGTERM pgid, delete partials
@@ -1523,7 +1524,7 @@ Accessible names: "Check result: Vulkan loader, OK", "Copy dnf command", "Engine
 
 **Features:** DOCTOR, HARDWARE, REPORT.
 
-- Summary line; `FindingsView` (shared with the wizard) grouped Blocking/Degraded/OK/Info, Section column; detail pane with cause, fix, commands, evidence; [Copy all as text].
+- Summary line; `FindingsView` (shared with the wizard) grouped Blocking/Degraded/OK/Info, Section column; detail pane with cause, fix, commands, evidence; [Copy all as text] (redacted, `redact_text`).
 - **Sections:** mpv, In-mpv probe, Packages (incl. ncnn variant "bundled ncnn 0^20250503git305837fd"; Fedora-ncnn variant → DEGRADED BE-1022), Vulkan, GPU fault history (Xid; unreadable → INFO BE-1031 "Couldn't read the kernel log; GPU faults can't be checked", never OK), Conflicting mpv settings, Render tools (ffms2, mkvmerge, 7z), TensorRT (only after opt-in, tagged "Experimental"; before: one INFO row "Experimental NVIDIA TensorRT: off" [Turn on…]).
 - **Hardware box:** GPUs, Vulkan devices (llvmpipe "software, not used"), decode vs interpolation device warning (§4.5).
 - **Plugins table** (`plugins()`): name, package, version, active copy, loads in mpv, licence files.
@@ -2025,7 +2026,7 @@ The row of an HDR10 video (`source.hdr_class` HDR10) shows **Smooth HDR** while 
 
 ### 12.1.1 Copy log (2026-10-10)
 
-Every Now playing and Saving copies row has **Copy log** (accessible name "Copy the log for {file}"). It puts on the clipboard what ButterEye logged about that file (the core keeps the latest 400 lines per session and per job in memory, `core/filelog.py`, records tagged by `filelog.for_item`) followed by the last 200 lines of that file's own tool log (`mpv-<sid>.log`, or vspipe and ffmpeg's `render-<job>.log`), under a header with the version, file, engine and state. Core API: `session_log(sid)`, `job_log(job)`. The status line says "Log for {file} copied." When mpv closes, crashes or stops answering, the row stays as a closed row (badge Closed / Closed with an error / mpv crashed / Lost touch, the reason with the exit code or signal, Copy log and Dismiss; the newest `CLOSED_KEPT` = 3 stay; the heading reads "Recently closed" when only those remain). The core keeps the last 8 ended sessions' final snapshots (`recent_session`) so `session_log` still has the header; the log line "mpv crashed: it was stopped by SIGSEGV (signal 11)." is written when mpv exits. Let go removes the row (mpv keeps playing).
+Every Now playing and Saving copies row has **Copy log** (accessible name "Copy the log for {file}"). It puts on the clipboard what ButterEye logged about that file (the core keeps the latest 400 lines per session and per job in memory, `core/filelog.py`, records tagged by `filelog.for_item`) followed by the last 200 lines of that file's own tool log (`mpv-<sid>.log`, or vspipe and ffmpeg's `render-<job>.log`), under a header with the version, file, engine and state. File names, folders, the user's name and mpv's tags and script messages are taken out (`core/redact.py`; one name gets one placeholder, `<file-1>.mkv`). Core API: `session_log(sid)`, `job_log(job)`, with `redact=False` for the raw text. The status line says "Log for {file} copied, without file names." When mpv closes, crashes or stops answering, the row stays as a closed row (badge Closed / Closed with an error / mpv crashed / Lost touch, the reason with the exit code or signal, Copy log and Dismiss; the newest `CLOSED_KEPT` = 3 stay; the heading reads "Recently closed" when only those remain). The core keeps the last 8 ended sessions' final snapshots (`recent_session`) so `session_log` still has the header; the log line "mpv crashed: it was stopped by SIGSEGV (signal 11)." is written when mpv exits. Let go removes the row (mpv keeps playing).
 
 ### 12.1.5 mpv on-screen line, Settings tab, logs (2026-10-10)
 

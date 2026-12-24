@@ -177,7 +177,7 @@ async def test_capabilities_follow_provider_presence(providers: dict[str, Any],
     caps = await core.capabilities()
     for f in (Feature.LIVE, Feature.DISCOVER, Feature.BENCH):
         assert caps.ok(f), (f, caps.states[f])
-    for f in (Feature.ATTACH, Feature.ORPHANS, Feature.REPORT):
+    for f in (Feature.ATTACH, Feature.ORPHANS):
         assert not caps.ok(f)
     await core.close(cancel_jobs=True)
 

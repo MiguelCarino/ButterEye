@@ -36,7 +36,10 @@ class LogsDialog(QDialog):
         self.setWindowTitle(self.tr("Recent logs"))
         lay = QVBoxLayout(self)
         intro = QLabel(
-            self.tr("Copy a log to paste it in a report. ButterEye keeps the most recent ones."),
+            self.tr(
+                "Copy a log to paste it in a report. File names and folders are left out. "
+                "ButterEye keeps the most recent ones."
+            ),
             self,
         )
         intro.setWordWrap(True)

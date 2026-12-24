@@ -1877,7 +1877,7 @@ ButterEye never changes mpv.conf unless you ask it to.</source>
     <name>LogsDialog</name>
     <message>
         <location filename="buttereye/gui/logs_dialog.py"/>
-        <source>Copy a log to paste it in a report. ButterEye keeps the most recent ones.</source>
+        <source>Copy a log to paste it in a report. File names and folders are left out. ButterEye keeps the most recent ones.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
@@ -5716,7 +5716,7 @@ It makes the profile available (mpv --profile=buttereye) but does not smooth vid
     </message>
     <message>
         <location filename="buttereye/gui/simple_window.py"/>
-        <source>Log for {name} copied.</source>
+        <source>Log for {name} copied, without file names.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
@@ -6851,7 +6851,7 @@ It makes the profile available (mpv --profile=buttereye) but does not smooth vid
     </message>
     <message>
         <location filename="buttereye/gui/pages/system.py"/>
-        <source>Check results copied.</source>
+        <source>Check results copied, without file names and home paths.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>

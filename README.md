@@ -197,7 +197,7 @@ R72 on 2026-10-07. "Works" means it ran against the real tools, not a fake.
 - Attaching to an mpv you started yourself, and acting on leftover-filter notices from
   the Play page (ATTACH / ORPHANS).
 - Writing the include line into your `mpv.conf` for you (the line is shown to copy).
-- Bug-report bundles, model downloads and installing a model from a file.
+- Model downloads and installing a model from a file.
 
 **Known gaps**
 
@@ -383,6 +383,12 @@ commands to reproduce it.
 **On-screen info**: when smoothing starts or changes, mpv shows one small line for a second
 (rates, CPU or GPU and the method). Details → Settings sets how long (or off, or always)
 and what it shows, and whether ButterEye keeps logs you can copy (Copy log, More logs).
+
+**Bug reports**: System → Create bug report, or `buttereye doctor --report`, saves one
+`.tar.gz` with the check results, your settings, speed tests and the ends of the logs.
+Nothing is sent. File names, folders, your user name and your computer's name are taken
+out unless you choose to include them (`--include-names`); look through it before you
+share it. Copy log and Copy all as text leave them out too. `doctor --json` does not.
 
 **Resolution**: when this computer can't smooth a video at its own size live, ButterEye
 smooths a smaller picture and mpv scales it back up (*Lower if needed*, the default).
