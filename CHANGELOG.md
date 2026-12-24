@@ -5,6 +5,22 @@ All notable changes to ButterEye are listed here, newest first. Versions follow
 [semantic versioning](https://semver.org); while the version starts with `0.`, any
 release may change behaviour or settings.
 
+## Unreleased
+
+### Added
+
+- **Create bug report works**, in System and as `buttereye doctor --report [FILE]`. It
+  saves one `.tar.gz` with the check results, settings, speed tests and the ends of the
+  logs, and sends nothing. File names, folders, your user name and your computer's name
+  are taken out unless you choose to include them. TensorRT engines and `mpv.conf` are
+  never in it.
+
+### Changed
+
+- **Copy log and Copy all as text leave out file names and folders.** They used to
+  include the full path of the video. One video keeps one placeholder (`<file-1>.mkv`),
+  so a log can still be followed.
+
 ## 0.0.8 — 2026-11-14
 
 RIFE on TensorRT draws fine detail sharper, 2D animation is recognised by itself

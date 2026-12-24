@@ -603,8 +603,17 @@ class SystemPage(Page):
 
     def copy_all(self) -> None:
         text = self.all_text()
+        # it is copied to be pasted in a report: no file names or home paths
+        self.ctx.bridge.call(
+            lambda core: core.redact_text(text),
+            owner=self,
+            ok=self._on_copied,
+            err=lambda err: self._set_banner(Banner.from_error(err)),
+        )
+
+    def _on_copied(self, text: str) -> None:
         QGuiApplication.clipboard().setText(text)
-        self.ctx.announce(_t("Check results copied."))
+        self.ctx.announce(_t("Check results copied, without file names and home paths."))
 
     def all_text(self) -> str:
         r = self.report

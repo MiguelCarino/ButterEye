@@ -46,6 +46,7 @@ from buttereye.core.events import (
     SessionEnded,
 )
 from buttereye.core.ops import OpContext, Operation
+from buttereye.core.redact import Redactor
 from buttereye.core.testing import scenarios as _sc
 from buttereye.core.testing.scenarios import Scenario
 from buttereye.core.types import (
@@ -629,7 +630,12 @@ class FakeCore(ButterEye):
         self._rec("recent_sessions")
         return tuple(reversed([s for s in self._sessions.values() if s.ended]))
 
-    async def session_log(self, sid: SessionId) -> str:
+    async def redact_text(self, text: str) -> str:
+        self._rec("redact_text", text)
+        self._maybe_fail("redact_text")
+        return Redactor(self._paths).text(text)
+
+    async def session_log(self, sid: SessionId, *, redact: bool = True) -> str:
         self._rec("session_log", sid)
         self._maybe_fail("session_log")
         snap = self._sessions.get(sid)
@@ -762,7 +768,7 @@ class FakeCore(ButterEye):
         if self._job(job).state in (OpState.QUEUED, OpState.RUNNING):
             self._set_job(job, state=OpState.CANCELLED, phase=None, eta_s=None)
 
-    async def job_log(self, job: JobId) -> str:
+    async def job_log(self, job: JobId, *, redact: bool = True) -> str:
         self._rec("job_log", job)
         self._maybe_fail("job_log")
         state = self._jobs.get(job)

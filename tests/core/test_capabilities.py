@@ -97,10 +97,10 @@ def test_missing_provider_is_not_implemented(absent_providers: None) -> None:
         assert st.message is not None
 
 
-def test_today_live_bench_render_report_absent() -> None:
-    """This tree has no M1-M3 providers: live/bench/render/report are not implemented."""
+def test_today_live_bench_render_absent() -> None:
+    """This tree has no M1-M3 providers: live/bench/render are not implemented."""
     caps = compute(None, None)
-    for f in (Feature.ATTACH, Feature.ORPHANS, Feature.REPORT):
+    for f in (Feature.ATTACH, Feature.ORPHANS):
         assert caps.states[f].reason is Reason.NOT_IMPLEMENTED
     for f, refs in (
         (Feature.LIVE, capabilities.LIVE_REFS),
@@ -110,6 +110,7 @@ def test_today_live_bench_render_report_absent() -> None:
     ):
         if not capabilities.implemented(refs):
             assert caps.states[f].reason is Reason.NOT_IMPLEMENTED, f
+    assert caps.ok(Feature.REPORT)
     assert caps.states[Feature.HDR_PASSTHROUGH].available  # M0(d) passed
     assert caps.states[Feature.TRT].reason is Reason.OPT_IN_REQUIRED
 

@@ -6,7 +6,7 @@ Every command accepts ``--json`` (one versioned JSON document on stdout),
 ``-v``/``-q`` and honours ``NO_COLOR``. Exit codes (SCOPE §4.1): 0 ok,
 1 runtime failure, 2 usage or config error, 3 blocking ``doctor`` issue,
 4 dependency missing, 130 cancelled. Commands the core doesn't implement yet
-(attach, detach, report bundles, model downloads) say so with BE-9001.
+(attach, detach, model downloads) say so with BE-9001.
 
 No Qt is imported here (SCOPE §4.1): the CLI runs on a plain asyncio loop.
 """
@@ -16,14 +16,12 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
-import dataclasses
-import enum
 import json
 import os
 import signal
 import sys
 import time
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from fractions import Fraction
 from pathlib import Path
 from typing import Any, TextIO
@@ -32,6 +30,7 @@ import buttereye
 from buttereye.core import licences, osapi
 from buttereye.core.api import ButterEye, copy_bits
 from buttereye.core.capabilities import unavailable_text
+from buttereye.core.doctor.report import plain
 from buttereye.core.errors import ButterEyeError, ErrorCode, OperationCancelled
 from buttereye.core.events import HealthChanged, JobChanged, Notice, SessionChanged, SessionEnded
 from buttereye.core.i18n import render
@@ -66,27 +65,6 @@ _GLYPH = {"ok": "✓", "info": "i", "degraded": "!", "blocking": "✗"}
 # ---------------------------------------------------------------------------
 # output
 # ---------------------------------------------------------------------------
-
-
-def plain(value: Any) -> Any:
-    """JSON-safe form of core values (dataclasses, enums, paths, fractions, messages)."""
-    if isinstance(value, Msg):
-        return render(value)
-    if isinstance(value, ErrorCode):
-        return value.code
-    if isinstance(value, enum.Enum):
-        return value.value
-    if isinstance(value, (Path, Fraction)):
-        return str(value)
-    if dataclasses.is_dataclass(value) and not isinstance(value, type):
-        return {f.name: plain(getattr(value, f.name)) for f in dataclasses.fields(value)}
-    if isinstance(value, Mapping):
-        return {str(plain(k)): plain(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple, set, frozenset)):
-        return [plain(v) for v in value]
-    if hasattr(value, "isoformat"):
-        return value.isoformat()
-    return value
 
 
 class Out:
@@ -216,7 +194,35 @@ def _rate(r: Fraction | None) -> str:
 # ---------------------------------------------------------------------------
 
 
+async def cmd_report(core: ButterEye, ns: argparse.Namespace, out: Out) -> int:
+    """``doctor --report [FILE]``: the bug report, for the user to attach."""
+    await need(core, Feature.REPORT)
+    named = bool(ns.report)
+    dest = Path(ns.report or time.strftime("buttereye-report-%Y%m%d-%H%M%S.tar.gz")).absolute()
+    if dest.exists():
+        raise ButterEyeError(
+            ErrorCode.OUTPUT_EXISTS,
+            Msg("{name} already exists.", {"name": dest.name}),
+            Msg("Choose another file name." if named else "Try again in a second."),
+        )
+    out.progress("Checking this computer…")
+    await core.doctor(trt=True if ns.trt else None).result()
+    path = await core.report_bundle(dest, redact=not ns.include_names).result()
+    out.line(f"Saved {path}")
+    out.line(
+        "It contains file names and folders."
+        if ns.include_names
+        else "File names, folders and your user name were taken out. Look through it before "
+        "you share it."
+    )
+    out.line("Nothing was sent anywhere.")
+    out.document("doctor", {"path": path, "redacted": not ns.include_names}, ok=True)
+    return EXIT_OK
+
+
 async def cmd_doctor(core: ButterEye, ns: argparse.Namespace, out: Out) -> int:
+    if ns.report is not None:
+        return await cmd_report(core, ns, out)
     report = await core.doctor(trt=True if ns.trt else None).result()
     section = None
     for f in report.findings:
@@ -550,7 +556,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     d = sub.add_parser("doctor", parents=[common], help="check this computer")
     d.add_argument("--trt", action="store_true", help="include the TensorRT checks")
-    d.add_argument("--report", action="store_true", help=argparse.SUPPRESS)
+    d.add_argument("--report", nargs="?", const="", metavar="FILE",
+                   help="save a bug report (.tar.gz) without file names or home paths")  # fmt: skip
+    d.add_argument("--include-names", action="store_true",
+                   help="with --report: leave file names and home paths in")  # fmt: skip
     s = sub.add_parser("setup", parents=[common], help="check, choose an engine and save")
     s.add_argument("--trt-experimental", action="store_true",
                    help="turn on experimental NVIDIA TensorRT")  # fmt: skip
@@ -616,8 +625,6 @@ async def run(ns: argparse.Namespace, out: Out, opener: Opener) -> int:
     core = await opener(None)
     policy_cancel = ns.command == "render"
     try:
-        if getattr(ns, "report", False):
-            await need(core, Feature.REPORT)
         return await COMMANDS[ns.command](core, ns, out)
     finally:
         with contextlib.suppress(Exception):

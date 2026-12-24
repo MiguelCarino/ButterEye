@@ -77,7 +77,8 @@ async def test_core_session_and_job_logs(tmp_path: Path) -> None:
         filelog.for_item(job_logger, filelog.job_key("j1")).info("%s: converting", "film.mkv")
         text = await core.job_log(JobId("j1"))
         assert text.startswith("ButterEye ") and "Job: j1" in text
-        assert "film.mkv: converting" in text
+        assert "<file-1>.mkv: converting" in text and "film" not in text
+        assert "film.mkv: converting" in await core.job_log(JobId("j1"), redact=False)
         assert "ffmpeg: Error while encoding" in text
         mpv = await core.session_log(SessionId("s9"))
         assert "Session: s9" in mpv and "(nothing logged for this file yet)" in mpv

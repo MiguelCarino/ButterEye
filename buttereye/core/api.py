@@ -108,6 +108,7 @@ from buttereye.core.types import (
 
 if TYPE_CHECKING:
     from buttereye.core.paths import GuiDirs
+    from buttereye.core.redact import Redactor
 
 _log = logging.getLogger(__name__)
 
@@ -676,9 +677,32 @@ class ButterEye:
         fn = _caps.resolve(LIVE_RECENT_ALL)
         return tuple(await fn(self._ctx)) if fn is not None else ()
 
-    async def session_log(self, sid: SessionId) -> str:
+    async def _redactor(self) -> Redactor:
+        """Knows every video and copy of this run by name (SCOPE §2)."""
+        from buttereye.core.redact import Redactor
+
+        red = Redactor(self._paths)
+        for ref in (LIVE_RECENT_ALL, LIVE_SESSIONS):
+            fn = _caps.resolve(ref)
+            for snap in await fn(self._ctx) if fn is not None else ():
+                red.learn(snap.title)
+                if snap.source is not None:
+                    red.learn(snap.source.path)
+        jobs = _caps.resolve(RENDER_JOBS)
+        for job in await jobs(self._ctx) if jobs is not None else ():
+            red.learn(os.fspath(job.spec.source))
+            red.learn(os.fspath(job.spec.output))
+        return red
+
+    async def redact_text(self, text: str) -> str:
+        """``text`` without file names, folders and the user's name, for pasting
+        in a report (Copy all as text)."""
+        return (await self._redactor()).text(text)
+
+    async def session_log(self, sid: SessionId, *, redact: bool = True) -> str:
         """What ButterEye did with one playing video, plus the end of mpv's log for
-        it, as text for the clipboard (also after the session ended)."""
+        it, as text for the clipboard (also after the session ended). Without file
+        names and folders unless ``redact`` is off."""
         snap: SessionSnapshot | None = None
         recent = _caps.resolve(LIVE_RECENT)
         if recent is not None:  # live, or recently ended (mpv closed or crashed)
@@ -696,14 +720,26 @@ class ButterEye:
                  else ("yes" if snap.ended else "")),
             ]  # fmt: skip
         path = self._paths.logs_dir / f"mpv-{sid}.log"
+        title = snap.title if snap is not None else str(sid)
+        own = self._file_logs.lines(_filelog.session_key(sid))
+        tool = _filelog.tail(path)
+        if redact:
+            red = await self._redactor()
+            if snap is not None:
+                red.learn(snap.title)
+                if snap.source is not None:
+                    red.learn(snap.source.path)
+            own = red.app_log(own, item=True)
+            title, tool = red.line(title), red.tool_log(tool, mpv=True)
+            facts = [(k, red.line(v)) for k, v in facts]
         return _filelog.compose(
             version=_VERSION,
-            title=snap.title if snap is not None else str(sid),
+            title=title,
             facts=facts,
-            own=self._file_logs.lines(_filelog.session_key(sid)),
+            own=own,
             tool_name="mpv",
             tool_path=path,
-            tool=_filelog.tail(path),
+            tool=tool,
         )
 
     # ---- bench (F14)                                                 Feature.BENCH ----
@@ -747,9 +783,10 @@ class ButterEye:
         fn = self._need(Feature.RENDER, RENDER_CANCEL)
         await fn(self._ctx, job)
 
-    async def job_log(self, job: JobId) -> str:
+    async def job_log(self, job: JobId, *, redact: bool = True) -> str:
         """What happened to one conversion, plus the end of vspipe's and ffmpeg's
-        output for it, as text for the clipboard."""
+        output for it, as text for the clipboard. Without file names and folders
+        unless ``redact`` is off."""
         state: RenderJobState | None = None
         if _caps.implemented((RENDER_JOBS,)):
             try:
@@ -767,14 +804,22 @@ class ButterEye:
                 ("Error", f"{err.code.code}: {render(err.cause)}" if err is not None else ""),
             ]  # fmt: skip
         path = self._paths.logs_dir / f"render-{job}.log"
+        title = state.spec.output.name if state is not None else str(job)
+        own = self._file_logs.lines(_filelog.job_key(job))
+        tool = _filelog.tail(path)
+        if redact:
+            red = await self._redactor()
+            own = red.app_log(own, item=True)
+            title, tool = red.line(title), red.tool_log(tool)
+            facts = [(k, red.line(v)) for k, v in facts]
         return _filelog.compose(
             version=_VERSION,
-            title=state.spec.output.name if state is not None else str(job),
+            title=title,
             facts=facts,
-            own=self._file_logs.lines(_filelog.job_key(job)),
+            own=own,
             tool_name="vspipe and ffmpeg",
             tool_path=path,
-            tool=_filelog.tail(path),
+            tool=tool,
         )
 
     async def render_forget(self, job: JobId) -> None:

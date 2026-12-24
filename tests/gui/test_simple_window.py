@@ -347,7 +347,7 @@ def test_copy_log_per_file(make_simple: Make, qtbot: Any) -> None:
     row.log_button.click()
     qtbot.waitUntil(lambda: "Session: s1" in clip.text(), timeout=5000)
     assert clip.text().startswith("ButterEye ") and "log for film.mkv" in clip.text()
-    assert win.status_text() == "Log for film.mkv copied."
+    assert win.status_text() == "Log for film.mkv copied, without file names."
     assert job_row.log_button.accessibleName() == "Copy the log for a.smooth.mkv"
     job_row.log_button.click()
     qtbot.waitUntil(lambda: "log for a.smooth.mkv" in clip.text(), timeout=5000)

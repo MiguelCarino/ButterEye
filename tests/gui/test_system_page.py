@@ -235,7 +235,9 @@ def test_decode_interpolation_warning() -> None:
 
 def test_copy_all_as_text(make_window: Any, qtbot: Any) -> None:
     _win, page = _page(make_window, qtbot)
+    QGuiApplication.clipboard().clear()
     page.copy_button.click()
+    qtbot.waitUntil(lambda: bool(QGuiApplication.clipboard().text()))
     text = QGuiApplication.clipboard().text()
     assert text.startswith(summary_text(page.findings.findings()))
     assert ErrorCode.FFMS2_MISSING.code in text
